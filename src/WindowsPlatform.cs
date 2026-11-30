@@ -7,7 +7,6 @@ using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
-using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -188,77 +187,14 @@ namespace RemoteDriverSwitch
         }
         public List<Device> Devices()
         {
-            var list=new List<Device>();
-            IntPtr set=SetupDiGetClassDevs(IntPtr.Zero,null,IntPtr.Zero,0x2|0x4);
-            if(set==new IntPtr(-1))throw new Win32Exception();
-            try {
-                for(uint i=0;;i++) {
-                    var info=new SP_DEVINFO_DATA {cbSize=(uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA))};
-                    if(!SetupDiEnumDeviceInfo(set,i,ref info)){if(Marshal.GetLastWin32Error()==259)break;throw new Win32Exception();}
-                    var id=new StringBuilder(4096);uint needed;
-                    if(!SetupDiGetDeviceInstanceId(set,ref info,id,(uint)id.Capacity,out needed))throw new Win32Exception();
-                    string driverKey=Property(set,ref info,9);
-                    string provider="",inf="",version="";
-                    if(driverKey.Length>0)using(var key=Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\Class\\"+driverKey))if(key!=null){provider=Convert.ToString(key.GetValue("ProviderName"));inf=Convert.ToString(key.GetValue("InfPath"));version=Convert.ToString(key.GetValue("DriverVersion"));}
-                    uint status,problem;
-                    if(CM_Get_DevNode_Status(out status,out problem,info.DevInst,0)!=0){status=0;problem=uint.MaxValue;}
-                    int flags=0;using(var key=Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\"+id))if(key!=null)flags=Convert.ToInt32(key.GetValue("ConfigFlags",0));
-                    string friendly=Property(set,ref info,12);if(friendly.Length==0)friendly=Property(set,ref info,0);
-                    string parentId="";uint parent;
-                    if(CM_Get_Parent(out parent,info.DevInst,0)==0) {
-                        var parentText=new StringBuilder(4096);
-                        if(CM_Get_Device_ID(parent,parentText,(uint)parentText.Capacity,0)==0)parentId=parentText.ToString();
-                    }
-                    bool rebootRequired=problem==14||(status&0x100)!=0||RebootProperty(set,ref info);
-                    list.Add(new Device {InstanceId=id.ToString(),Name=friendly,Service=Property(set,ref info,4),HardwareIds=Property(set,ref info,1).Split(new[]{'\0'},StringSplitOptions.RemoveEmptyEntries),Provider=provider,Inf=inf,DriverVersion=version,ParentId=parentId,Disabled=problem==22||(flags&1)!=0,Started=(status&8)!=0,Problem=problem,RawStatus=status,ConfigFlags=flags,RebootRequired=rebootRequired});
-                }
-            }finally{SetupDiDestroyDeviceInfoList(set);}
-            return list;
+            return WindowsDeviceInventory.Read();
         }
-        private static bool RebootProperty(IntPtr set,ref SP_DEVINFO_DATA info)
-        {
-            // DEVPKEY_Device_IsRebootRequired, from Microsoft's devpkey.h, BOOLEAN.
-            var key=new DEVPROPKEY {fmtid=new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"),pid=16};
-            uint type,needed;var bytes=new byte[1];
-            return SetupDiGetDeviceProperty(set,ref info,ref key,out type,bytes,1,out needed,0)&&type==0x11&&needed==1&&bytes[0]!=0;
-        }
-        private static string Property(IntPtr set,ref SP_DEVINFO_DATA info,uint property)
-        {
-            uint type,needed;
-            if(!SetupDiGetDeviceRegistryProperty(set,ref info,property,out type,null,0,out needed)) {
-                int error=Marshal.GetLastWin32Error();
-                // ERROR_INVALID_DATA means this optional property is not present.
-                if(error==13||error==2)return "";
-                if(error!=122)throw new Win32Exception(error,"设备属性读取失败。");
-            }
-            if(needed==0)return "";
-            if(needed>1024*1024)throw new InvalidDataException("设备属性数据异常，已停止扫描。");
-            byte[] bytes=new byte[needed];
-            if(!SetupDiGetDeviceRegistryProperty(set,ref info,property,out type,bytes,(uint)bytes.Length,out needed)) {
-                int error=Marshal.GetLastWin32Error();
-                if(error==13||error==2)return "";
-                throw new Win32Exception(error,"设备属性在扫描期间发生变化，请重新扫描。");
-            }
-            return Encoding.Unicode.GetString(bytes,0,(int)Math.Min(needed,(uint)bytes.Length)).TrimEnd('\0');
-        }
-        [StructLayout(LayoutKind.Sequential)]private struct SP_DEVINFO_DATA {public uint cbSize;public Guid ClassGuid;public uint DevInst;public IntPtr Reserved;}
-        [StructLayout(LayoutKind.Sequential)]private struct DEVPROPKEY {public Guid fmtid;public uint pid;}
         [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]private static extern IntPtr OpenSCManager(string machine,string database,uint access);
         [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]private static extern IntPtr OpenService(IntPtr manager,string name,uint access);
         [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
         [return:MarshalAs(UnmanagedType.Bool)]private static extern bool ChangeServiceConfig(IntPtr service,uint type,uint start,uint errorControl,string binaryPath,string group,IntPtr tag,string dependencies,string account,string password,string displayName);
         [DllImport("advapi32.dll",SetLastError=true)]
         [return:MarshalAs(UnmanagedType.Bool)]private static extern bool CloseServiceHandle(IntPtr handle);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]private static extern IntPtr SetupDiGetClassDevs(IntPtr guid,string enumerator,IntPtr parent,uint flags);
-        [DllImport("setupapi.dll",SetLastError=true)]private static extern bool SetupDiEnumDeviceInfo(IntPtr set,uint index,ref SP_DEVINFO_DATA data);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]private static extern bool SetupDiGetDeviceInstanceId(IntPtr set,ref SP_DEVINFO_DATA data,StringBuilder id,uint size,out uint needed);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]private static extern bool SetupDiGetDeviceRegistryProperty(IntPtr set,ref SP_DEVINFO_DATA data,uint property,out uint type,byte[] buffer,uint size,out uint needed);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="SetupDiGetDevicePropertyW")]
-        private static extern bool SetupDiGetDeviceProperty(IntPtr set,ref SP_DEVINFO_DATA data,ref DEVPROPKEY key,out uint type,byte[] buffer,uint size,out uint needed,uint flags);
-        [DllImport("setupapi.dll")]private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
-        [DllImport("cfgmgr32.dll")]private static extern uint CM_Get_DevNode_Status(out uint status,out uint problem,uint devInst,uint flags);
-        [DllImport("cfgmgr32.dll")]private static extern uint CM_Get_Parent(out uint parent,uint devInst,uint flags);
-        [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode,EntryPoint="CM_Get_Device_IDW")]private static extern uint CM_Get_Device_ID(uint devInst,StringBuilder id,uint size,uint flags);
     }
     public sealed class PendingOperationException : Exception { public PendingOperationException(string text):base(text){} }
 }

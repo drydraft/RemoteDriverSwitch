@@ -76,7 +76,7 @@ namespace RemoteDriverSwitch
                                 if(args.Contains("--ui-smoke")) {
                                     form.Close();Application.DoEvents();if(form.IsDisposed||form.Visible||!form.TrayVisible)throw new Exception("关闭后托盘驻留检查失败。");
                                     form.RestoreWindow();Application.DoEvents();if(!form.Visible)throw new Exception("托盘恢复窗口检查失败。");
-                                    var update=form.Controls.OfType<Button>().Single(button=>button.Text=="检查更新");
+                                    var update=FindControls<Button>(form).Single(button=>button.Text=="检查更新");
                                     form.RecordUpdate(new Version(9,0,0));
                                     if(update.Text!="立即更新"||!update.Enabled)throw new Exception("立即更新入口未显示。");
                                     form.RecordUpdate(null);
@@ -92,13 +92,21 @@ namespace RemoteDriverSwitch
                 }catch(Exception ex){MessageBox.Show(ex.Message,"远控驱动开关",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
             }
         }
+        private static IEnumerable<T> FindControls<T>(Control root) where T : Control
+        {
+            foreach(Control child in root.Controls) {
+                var matched=child as T;
+                if(matched!=null)yield return matched;
+                foreach(var nested in FindControls<T>(child))yield return nested;
+            }
+        }
 #endif
     }
-    public sealed class MainForm : Form
+    public sealed partial class MainForm : Form
     {
         private readonly IPlatform platform;private readonly IStore store;private readonly SwitchEngine engine;private readonly WindowsResume resume;
         private readonly string dataPath,portablePath;private readonly bool preview;
-        private Label computer,mode,summary,backupInfo;private readonly Dictionary<string,Label> softwareLabels=new Dictionary<string,Label>();
+        private Label computer,mode,summary,backupInfo;
         private Button protect,restore,refresh,logs,updateButton;private ListView list;private TextBox activity;
         private readonly ToolTip tips=new ToolTip();private NotifyIcon tray;private ContextMenuStrip trayMenu;
         private ToolStripMenuItem trayRefresh,trayProtect,trayRestore,trayExit,trayUpdate,trayDownload;
@@ -113,10 +121,8 @@ namespace RemoteDriverSwitch
         {
             this.platform=platform;this.store=store;this.dataPath=dataPath;this.preview=preview;this.portablePath=portablePath??Application.ExecutablePath;engine=new SwitchEngine(platform,store);if(!preview)resume=new WindowsResume(dataPath);
             Text="远控驱动开关 "+AppVersion+(preview?"（预览）":"");Font=SystemFonts.MessageBoxFont;
-            AutoScaleMode=AutoScaleMode.Dpi;ClientSize=new Size(740,576);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
-            BackColor=SystemColors.Control;ForeColor=SystemColors.ControlText;
             try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
-            BuildUi();BuildTray();SetBusy(true);
+            InitializeLayout();BuildTray();SetBusy(true);
             engine.Progress=message=>{try{if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)(()=>Append(message)));}catch(InvalidOperationException){}};
             var windows=platform as WindowsPlatform;
             if(windows!=null)windows.Diagnostic=message=>{store.Log(message);try{if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)(()=>Append(message)));}catch(InvalidOperationException){}};
@@ -128,31 +134,6 @@ namespace RemoteDriverSwitch
             }
             Resize+=(sender,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(sender,e)=>{if(e.CloseReason==CloseReason.UserClosing&&!exitRequested){e.Cancel=true;Hide();}};
-        }
-        private Label AddLabel(Control parent,string text,int x,int y,int width,int height,bool bold=false)
-        {
-            var label=new Label {Text=text,Location=new Point(x,y),Size=new Size(width,height),AutoEllipsis=true};if(bold)label.Font=new Font(Font,FontStyle.Bold);parent.Controls.Add(label);return label;
-        }
-        private Button ButtonAt(string text,int x,int y,int width)
-        {var button=new Button {Text=text,Location=new Point(x,y),Size=new Size(width,30),FlatStyle=FlatStyle.System};Controls.Add(button);return button;}
-        private void BuildUi()
-        {
-            var group=new GroupBox {Text="电脑与远程软件",Location=new Point(12,8),Size=new Size(716,126)};Controls.Add(group);
-            computer=AddLabel(group,"正在扫描本机系统、安装记录、服务和设备…",12,21,692,31);
-            int y=57;foreach(string id in new[]{"uu","td","oray"}) {softwareLabels[id]=AddLabel(group,"扫描中…",12,y,692,20);y+=20;}
-            mode=AddLabel(this,"正在扫描，请稍候…",14,145,714,22,true);summary=AddLabel(this,"扫描完成后可切换。",14,169,714,22);
-            list=new ListView {Location=new Point(12,196),Size=new Size(716,189),View=View.Details,FullRowSelect=true,GridLines=true,HideSelection=false,BorderStyle=BorderStyle.Fixed3D,HeaderStyle=ColumnHeaderStyle.Nonclickable,ShowItemToolTips=true};
-            list.Columns.Add("远控组件",211);list.Columns.Add("用途",118);list.Columns.Add("设备状态",84);list.Columns.Add("专用驱动",104);list.Columns.Add("本次核验",173);Controls.Add(list);
-            backupInfo=AddLabel(this,"首次切换前保存本机原始配置。",14,391,714,20);
-            protect=ButtonAt("禁用并重启（游戏）",12,418,217);protect.Click+=async(s,e)=>await Switch(true);
-            restore=ButtonAt("恢复并重启（远控）",239,418,217);restore.Click+=async(s,e)=>await Switch(false);
-            refresh=ButtonAt("重新扫描",466,418,116);refresh.Click+=async(s,e)=>await RefreshAsync();
-            logs=ButtonAt("备份与日志",592,418,136);logs.Click+=(s,e)=>{if(!preview)Process.Start(new ProcessStartInfo {FileName="explorer.exe",Arguments=WindowsPlatform.Quote(dataPath),UseShellExecute=true});};
-            activity=new TextBox {Location=new Point(12,458),Size=new Size(716,76),Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=SystemColors.Window,BorderStyle=BorderStyle.Fixed3D};Controls.Add(activity);
-            AddLabel(this,"关闭窗口后驻留托盘；右键托盘图标可退出。",14,546,476,20);
-            updateButton=ButtonAt("检查更新",506,541,112);
-            updateButton.Click+=async(s,e)=>{if(availableUpdate!=null)await InstallUpdate();else await CheckUpdates(true);};
-            var exit=ButtonAt("退出",628,541,100);exit.Click+=(s,e)=>ExitApplication();
         }
         private void BuildTray()
         {
@@ -171,11 +152,22 @@ namespace RemoteDriverSwitch
         public void RestoreWindow(){Show();WindowState=FormWindowState.Normal;Activate();BringToFront();}
         public void ExitApplication(){if(busy){RestoreWindow();MessageBox.Show(this,"扫描或切换尚未结束，请完成后退出。","正在处理");return;}exitRequested=true;Close();}
         protected override void Dispose(bool disposing)
-        {if(disposing){if(updateTimer!=null)updateTimer.Dispose();if(tray!=null){tray.Visible=false;tray.Dispose();}if(trayMenu!=null)trayMenu.Dispose();tips.Dispose();}base.Dispose(disposing);}
+        {
+            if(disposing && !IsDisposed) {
+                UnsubscribeThemeEvents();
+                if(updateTimer!=null)updateTimer.Dispose();
+                if(tray!=null){tray.Visible=false;tray.Dispose();}
+                if(trayMenu!=null)trayMenu.Dispose();
+                tips.Dispose();
+            }
+            base.Dispose(disposing);
+            if(disposing && theme!=null){theme.Dispose();theme=null;}
+        }
         private void RenderUpdateControls()
         {
             updateButton.Text=installingUpdate?"正在更新…":availableUpdate!=null?"立即更新":checkingUpdate?"检查中…":"检查更新";
             updateButton.Enabled=!busy&&(availableUpdate!=null||!checkingUpdate);
+            UpdateUpdateButtonAppearance();
             tips.SetToolTip(updateButton,availableUpdate==null?"检查 GitHub 上的正式版本":"下载并安装 v"+availableUpdate);
             trayUpdate.Enabled=!busy&&!checkingUpdate;
             trayDownload.Visible=availableUpdate!=null;
@@ -236,7 +228,7 @@ namespace RemoteDriverSwitch
             }
         }
         private void Append(string text)
-        {if(activity.TextLength>32000)activity.Text=activity.Text.Substring(activity.TextLength-16000);activity.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+Environment.NewLine);}
+        {if(activity.TextLength>32000)activity.Text=activity.Text.Substring(activity.TextLength-16000);activity.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+Environment.NewLine);NotifyActivityLogged();}
         private void SetBusy(bool value)
         {busy=value;protect.Enabled=trayProtect.Enabled=!value&&allowProtect;restore.Enabled=trayRestore.Enabled=!value&&allowRestore;refresh.Enabled=logs.Enabled=trayRefresh.Enabled=trayExit.Enabled=!value;UseWaitCursor=value;RenderUpdateControls();}
         public void RefreshData()
@@ -245,7 +237,7 @@ namespace RemoteDriverSwitch
         }
         private async Task RefreshAsync(bool startup=false)
         {
-            if(busy&&!startup)return;SetBusy(true);mode.Text="正在扫描本机…";
+            if(busy&&!startup)return;SetBusy(true);SetStatusBanner("正在扫描本机…","正在检测本机系统、远控服务和驱动组件…",StatusTone.Neutral,"扫描中");
             try {
                 Snapshot snapshot=null;List<string> drift=null;string continuationError=null,startupRepairError=null;bool startupRepaired=false;
                 var scan=await Task.Run(()=>{
@@ -272,21 +264,15 @@ namespace RemoteDriverSwitch
                     if(startupRepairError!=null)drift.Insert(0,startupRepairError);
                     return value;
                 });ApplyScan(scan,snapshot,drift);if(startupRepaired)Append("已补处理重新出现的远控登录启动项，并重新扫描。");if(continuationError!=null)Append("恢复仍需处理："+continuationError);
-            }catch(Exception error){allowProtect=allowRestore=false;mode.Text="扫描未完成";summary.Text=error.Message;tips.SetToolTip(summary,error.ToString());Append(error.Message);}finally{SetBusy(false);}
+            }catch(Exception error){allowProtect=allowRestore=false;SetStatusBanner("扫描未完成",error.Message,StatusTone.Error,"扫描失败");tips.SetToolTip(summary,error.ToString());Append(error.Message);}finally{SetBusy(false);}
         }
         private static string StartText(int start){return start==4?"禁用":start==0?"引导":start==1?"系统":start==2?"自动":"手动";}
         private void ApplyScan(ScanResult scan,Snapshot snapshot,List<string> drift)
         {
             bool originalRuntimeRestored=snapshot!=null&&snapshot.Phase=="Restored"&&snapshot.PendingDevices.Count==0&&snapshot.AppliedBoot==scan.BootId&&engine.CanProtect(snapshot,scan);
-            computer.Text=scan.ComputerName+"  |  "+scan.OsDescription;
-            foreach(var app in scan.Software) {
-                Label label;if(!softwareLabels.TryGetValue(app.Id,out label))continue;
-                string status=app.Installed
-                    ?"程序进程"+(app.ProcessRunning?"运行中":"未发现")+"  |  远控服务"+(app.ServiceDetected?(app.ServiceRunning?"运行中":"已停止"):"未发现")
-                    :"未检测到";
-                label.Text=app.Name+"："+status+(app.Version.Length>0?"  v"+app.Version:"")+(app.InstallPath.Length>0?"  |  "+app.InstallPath:"");
-                tips.SetToolTip(label,label.Text+Environment.NewLine+string.Join(Environment.NewLine,app.Evidence));
-            }
+            computer.Text=scan.ComputerName+" · "+scan.OsDescription;
+            tips.SetToolTip(computer,computer.Text);
+            foreach(var app in scan.Software)RenderSoftwareRow(app);
             list.BeginUpdate();list.Items.Clear();int found=0;
             foreach(var target in Catalog.Targets) {
                 var matches=scan.Devices.Where(target.Matches).ToList();var saved=snapshot==null?new List<DeviceRecord>():snapshot.Devices.Where(r=>r.TargetId==target.Id).ToList();
@@ -298,26 +284,37 @@ namespace RemoteDriverSwitch
                 bool relevant=saved.Count>0||(snapshot!=null&&services.Any(s=>snapshot.Drivers.Any(d=>d.Name==s.Name)));bool bad=drift.Contains(target.Name)||services.Any(s=>drift.Contains(s.Name));
                 string check=snapshot==null||!relevant?"—":bad?"与目标不一致":originalRuntimeRestored?"已恢复":snapshot.AppliedBoot==scan.BootId?"配置已写入，待重启":"符合目标";
                 if(snapshot!=null&&saved.Any(r=>snapshot.PendingDevices.Contains(r.InstanceId,StringComparer.OrdinalIgnoreCase)))check="重启后继续恢复";
-                var row=new ListViewItem(new[]{target.Name,target.Function,state,driver,check});row.ToolTipText=string.Join(Environment.NewLine,matches.Select(d=>d.InstanceId+" | "+d.Inf+" | "+d.Provider+" | "+(d.Started?"设备已启动":"设备未启动")+" | 问题码 "+d.Problem));if(bad)row.ForeColor=Color.DarkRed;list.Items.Add(row);
+                var row=new ListViewItem(new[]{target.Name,target.Function,state,driver,check}) {Tag=bad};row.ToolTipText=string.Join(Environment.NewLine,matches.Select(d=>d.InstanceId+" | "+d.Inf+" | "+d.Provider+" | "+(d.Started?"设备已启动":"设备未启动")+" | 问题码 "+d.Problem));StyleComponentRow(row,list.Items.Count);list.Items.Add(row);
             }
             foreach(var d in scan.Devices.Where(d=>Catalog.DeviceProduct(d)!=null&&!Catalog.Targets.Any(t=>t.Matches(d)))) {
-                var row=new ListViewItem(new[]{d.Name??d.InstanceId,"厂商设备待适配",d.Disabled?"已禁用":"已启用","只读展示","未纳入切换"});row.ToolTipText=d.InstanceId+" | "+d.Provider+" | "+d.Inf;list.Items.Add(row);
+                string extraState=d.Disabled?"已禁用":"已启用";
+                var row=new ListViewItem(new[]{d.Name??d.InstanceId,"厂商设备待适配",extraState,"只读展示","未纳入切换"});row.ToolTipText=d.InstanceId+" | "+d.Provider+" | "+d.Inf;StyleComponentRow(row,list.Items.Count);list.Items.Add(row);
             }
-            list.EndUpdate();bool sameBoot=snapshot!=null&&snapshot.AppliedBoot==scan.BootId;bool unfinished=snapshot!=null&&snapshot.Phase!="Protected"&&snapshot.Phase!="Restored";
+            list.EndUpdate();AdjustLastColumnWidth();bool sameBoot=snapshot!=null&&snapshot.AppliedBoot==scan.BootId;bool unfinished=snapshot!=null&&snapshot.Phase!="Protected"&&snapshot.Phase!="Restored";
             allowProtect=engine.CanProtect(snapshot,scan)&&(found>0||scan.Startups.Count>0||scan.Services.Values.Any(s=>Catalog.AppExeMatches(s.Name,Path.GetFileName(SoftwareInventory.ExecutablePath(s.ImagePath)))));allowRestore=snapshot!=null;
-            if(snapshot==null){mode.Text="扫描完成：已识别 "+found+" 个可切换组件";summary.Text="禁用或恢复后重启；登录桌面后自动打开并核验本次结果。";}
-            else if(unfinished){mode.Text="上次切换尚未完成";summary.Text="原始备份已保留，请点击“恢复并重启”继续恢复。";}
-            else if(snapshot.PendingDevices.Count>0){mode.Text="恢复配置已保存 · 等待重启";summary.Text="重启登录后继续恢复 "+snapshot.PendingDevices.Count+" 个设备，再核验实际状态。";}
-            else if(originalRuntimeRestored){mode.Text="远控模式：原状态已恢复";summary.Text="设备、驱动、远控服务和已备份的登录启动项已恢复。";}
-            else {mode.Text=(snapshot.Phase=="Protected"?"游戏模式":"远控模式")+"："+(sameBoot?"等待重启":drift.Count==0?"核验通过":"发现 "+drift.Count+" 项不一致");summary.Text=drift.Count==0?(sameBoot?"当前仅确认配置写入，重启后检查实际加载状态。":"已核对设备、远控服务和已识别的登录启动项。"):"待核对："+string.Join("、",drift.Take(4))+(drift.Count>4?" 等":"");}
-            if(scan.Warnings.Count>0){summary.Text="扫描提示："+scan.Warnings[0];Append(string.Join("；",scan.Warnings));if(!sameBoot&&snapshot!=null)mode.Text="扫描含警告，核验尚未通过";}
+            string modeTitle,summaryText,badgeText;StatusTone tone;
+            if(snapshot==null){modeTitle="扫描完成：已识别 "+found+" 个可切换组件";summaryText="禁用或恢复后重启；登录桌面后自动打开并核验本次结果。";tone=StatusTone.Info;badgeText="待切换";}
+            else if(unfinished){modeTitle="上次切换尚未完成";summaryText="原始备份已保留，请点击“恢复并重启”继续恢复。";tone=StatusTone.Error;badgeText="未完成";}
+            else if(snapshot.PendingDevices.Count>0){modeTitle="恢复配置已保存 · 等待重启";summaryText="重启登录后继续恢复 "+snapshot.PendingDevices.Count+" 个设备，再核验实际状态。";tone=StatusTone.Warning;badgeText="等待重启";}
+            else if(originalRuntimeRestored){modeTitle="远控模式：原状态已恢复";summaryText="设备、驱动、远控服务和已备份的登录启动项已恢复。";tone=StatusTone.Success;badgeText="远控模式";}
+            else {
+                string phaseLabel=snapshot.Phase=="Protected"?"游戏模式":"远控模式";
+                modeTitle=phaseLabel+"："+(sameBoot?"等待重启":drift.Count==0?"核验通过":"发现 "+drift.Count+" 项不一致");
+                summaryText=drift.Count==0?(sameBoot?"当前仅确认配置写入，重启后检查实际加载状态。":"已核对设备、远控服务和已识别的登录启动项。"):"待核对："+string.Join("、",drift.Take(4))+(drift.Count>4?" 等":"");
+                tone=sameBoot?StatusTone.Warning:(drift.Count==0?StatusTone.Success:StatusTone.Error);
+                badgeText=sameBoot?"等待重启":(drift.Count==0?phaseLabel:"需核对");
+            }
+            if(scan.Warnings.Count>0){summaryText="扫描提示："+scan.Warnings[0];Append(string.Join("；",scan.Warnings));if(!sameBoot&&snapshot!=null){modeTitle="扫描含警告，核验尚未通过";tone=StatusTone.Warning;badgeText="扫描警告";}else if(snapshot==null){tone=StatusTone.Warning;badgeText="含提示";}}
+            SetStatusBanner(modeTitle,summaryText,tone,badgeText);
             tips.SetToolTip(summary,summary.Text+(drift.Count>0?Environment.NewLine+string.Join(Environment.NewLine,drift):""));
             backupInfo.Text=snapshot==null?"已识别 "+scan.Startups.Count+" 个远控登录启动项；切换前备份原配置。":"本机备份："+snapshot.Devices.Count+" 个设备、"+snapshot.Drivers.Count+" 个专用驱动、"+snapshot.Apps.Count+" 个远控服务、"+snapshot.Startups.Count+" 个登录启动项。";
-            if(preview)backupInfo.Text="预览使用模拟数据，切换和重启均为模拟。";Append("扫描完成："+scan.Software.Count(s=>s.Installed)+" 款远控软件，"+found+" 个已适配组件。");
+            if(preview)backupInfo.Text="预览使用模拟数据，切换和重启均为模拟。";
+            tips.SetToolTip(backupInfo,backupInfo.Text);
+            Append("扫描完成："+scan.Software.Count(s=>s.Installed)+" 款远控软件，"+found+" 个已适配组件。");
             if(resume!=null)try {
                 var pending=resume.Pending(platform);
                 if(WindowsResume.Ready(pending,scan.BootId)) {
-                    var result=new List<string>(drift);if(!WindowsResume.GoalMatches(pending,snapshot)){result.Add("备份或目标模式已变化");mode.Text="重启核验目标已变化，请核对";}
+                    var result=new List<string>(drift);if(!WindowsResume.GoalMatches(pending,snapshot)){result.Add("备份或目标模式已变化");SetStatusBanner("重启核验目标已变化，请核对",summary.Text,StatusTone.Warning,"需核对");}
                     if(scan.Warnings.Count>0)result.Add("扫描含警告，请重新核对");
                     if(snapshot!=null&&snapshot.PendingDevices.Count>0)Append("待恢复任务仍保留，完成重启后继续处理。");
                     else {resume.Complete(pending,snapshot,scan,result);Append(result.Count==0?"重启后核验通过；本次自动启动任务已移除。":"重启后核验发现不一致："+string.Join("、",result)+"。报告已保存。");}
@@ -329,7 +326,7 @@ namespace RemoteDriverSwitch
             if(busy||(game?!allowProtect:!allowRestore))return;
             string text=game?"将保存本机原始配置，停用已识别的远控登录启动项和服务，关闭后台进程，然后禁用对应驱动组件。\n远控连接和这三款软件正在执行的任务会中断。重启后如发现已识别的启动项回写，工具会自动补处理。":"将按本机备份恢复设备、远控服务和登录启动项的原始配置。";
             if(MessageBox.Show(this,text+"\n\n完成后进入重启倒计时。请先保存文件。登录桌面后，工具将自动打开并核验。",game?"禁用并重启":"恢复并重启",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning)!=DialogResult.OK)return;
-            SetBusy(true);mode.Text="正在切换，请稍候…";
+            SetBusy(true);SetStatusBanner("正在切换，请稍候…",game?"正在备份原始配置并停用已适配的远控组件…":"正在按本机备份恢复设备、服务与登录启动项…",StatusTone.Info,"切换中");
             Exception failure=null;
             try {
                 await Task.Run(()=>{if(game)engine.Protect();else engine.Restore();if(resume!=null){resume.Prepare(platform,engine.Current(),Application.ExecutablePath);store.Log("已安排本次重启后的自动启动核验。");}});
@@ -341,15 +338,31 @@ namespace RemoteDriverSwitch
     }
     public sealed class RestartDialog : Form
     {
-        private readonly Action reboot;private readonly bool preview;private readonly Label countdown;private readonly System.Windows.Forms.Timer timer;private int remaining=20;
+        private readonly Action reboot;private readonly bool preview;private readonly Label countdown;private readonly System.Windows.Forms.Timer timer;private readonly UiTheme theme;private int remaining=20;
         public RestartDialog(Action reboot,bool preview)
         {
-            this.reboot=reboot;this.preview=preview;Text="配置已保存";Font=SystemFonts.MessageBoxFont;ClientSize=new Size(440,172);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;
-            countdown=new Label {Location=new Point(16,18),Size=new Size(408,25),Font=new Font(Font,FontStyle.Bold)};Controls.Add(countdown);
-            Controls.Add(new Label {Text="重启并登录当前账户后，工具会自动打开并核验。\n请确认文件已保存。",Location=new Point(16,51),Size=new Size(408,40)});
-            var now=new Button {Text="立即重启",Location=new Point(16,111),Size=new Size(185,31)};now.Click+=(s,e)=>Restart();Controls.Add(now);
-            var later=new Button {Text="稍后重启",Location=new Point(215,111),Size=new Size(209,31),DialogResult=DialogResult.Cancel};Controls.Add(later);CancelButton=later;
-            timer=new System.Windows.Forms.Timer {Interval=1000};timer.Tick+=(s,e)=>{remaining--;UpdateText();if(remaining<=0)Restart();};UpdateText();Shown+=(s,e)=>timer.Start();FormClosed+=(s,e)=>timer.Dispose();
+            this.reboot=reboot;this.preview=preview;Text="配置已保存";theme=new UiTheme(SystemFonts.MessageBoxFont);Font=theme.BaseFont;
+            SuspendLayout();
+            ClientSize=new Size(388,138);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;
+            BackColor=theme.ChromeBack;ForeColor=theme.TextPrimary;
+            var body=new Panel {Location=new Point(0,0),Size=new Size(388,92),BackColor=theme.SurfaceBack,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
+            body.Paint+=(s,e)=>{using(var border=new Pen(theme.Border,1f))e.Graphics.DrawLine(border,0,body.Height-1,body.Width,body.Height-1);};
+            Controls.Add(body);
+            countdown=new Label {Location=new Point(18,16),Size=new Size(352,22),Font=theme.TitleFont,ForeColor=theme.TextPrimary,BackColor=theme.SurfaceBack,AutoEllipsis=true,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
+            body.Controls.Add(countdown);
+            body.Controls.Add(new Label {Text="重启并登录当前账户后，工具会自动打开并核验。\n请确认文件已保存。",Location=new Point(18,43),Size=new Size(352,38),Font=theme.SmallFont,ForeColor=theme.TextSecondary,BackColor=theme.SurfaceBack,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right});
+            var later=new ActionButton(ButtonKind.Neutral) {Text="稍后重启",Location=new Point(196,102),Size=new Size(84,26),DialogResult=DialogResult.Cancel,TabIndex=1};later.ApplyTheme(theme);Controls.Add(later);CancelButton=later;
+            var now=new ActionButton(ButtonKind.Primary) {Text="立即重启",Location=new Point(286,102),Size=new Size(84,26),TabIndex=0};now.ApplyTheme(theme);now.Click+=(s,e)=>Restart();Controls.Add(now);
+            AutoScaleDimensions=new SizeF(96F,96F);AutoScaleMode=AutoScaleMode.Dpi;
+            ResumeLayout(false);PerformLayout();
+            timer=new System.Windows.Forms.Timer {Interval=1000};timer.Tick+=(s,e)=>{remaining--;UpdateText();if(remaining<=0)Restart();};UpdateText();Shown+=(s,e)=>timer.Start();FormClosed+=(s,e)=>timer.Stop();
+        }
+        protected override void Dispose(bool disposing)
+        {
+            bool release=disposing && !IsDisposed;
+            if(release && timer!=null)timer.Dispose();
+            base.Dispose(disposing);
+            if(release && theme!=null)theme.Dispose();
         }
         private void UpdateText(){countdown.Text=(preview?"模拟预览：":"")+remaining+" 秒后重启电脑";}
         private void Restart(){timer.Stop();try{if(preview)MessageBox.Show(this,"模拟重启完成。","界面预览");else reboot();DialogResult=DialogResult.OK;Close();}catch(Exception error){countdown.Text="尚未重启";MessageBox.Show(this,error.Message,"重启未完成",MessageBoxButtons.OK,MessageBoxIcon.Error);}}

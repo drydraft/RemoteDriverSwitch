@@ -125,16 +125,15 @@ namespace RemoteDriverSwitch
         {return DiscoverRoots(null,null);}
         private List<RemoteInstallRoot> DiscoverRoots(HashSet<string> products,int? session)
         {
-            var roots=new List<RemoteInstallRoot>();var services=new Dictionary<string,ServiceState>(StringComparer.OrdinalIgnoreCase);
+            var roots=new List<RemoteInstallRoot>();
             foreach(string name in Catalog.AppServices.Keys) {
                 string product=Catalog.AppProduct(name);
                 if(products!=null&&!products.Contains(product))continue;
-                var state=platform.Service(name);if(state==null)continue;services[name]=state;
+                var state=platform.Service(name);if(state==null)continue;
                 string executable=SoftwareInventory.ExecutablePath(state.ImagePath);
                 if(Catalog.AppExeMatches(name,Path.GetFileName(executable)))AddCandidate(roots,product,Path.GetDirectoryName(executable));
             }
-            var warnings=new List<string>();
-            foreach(var software in SoftwareInventory.Read(new List<Device>(),services,warnings))
+            foreach(var software in SoftwareInventory.ReadInstallations(null))
                 if(software.Installed&&(products==null||products.Contains(software.Id)))AddCandidate(roots,software.Id,software.InstallPath);
             foreach(var process in Process.GetProcesses())using(process) {
                 string product=null;

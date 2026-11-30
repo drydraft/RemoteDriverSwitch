@@ -27,7 +27,12 @@ namespace RemoteDriverSwitch
         public static ScanResult Capture(IPlatform platform)
         {
             if(platform==null)throw new ArgumentNullException("platform");
-            var result=new ScanResult {ComputerName=Environment.MachineName,ScannedAt=DateTimeOffset.Now.ToString("o"),OsDescription=SoftwareInventory.ReadOsDescription()};
+            bool preview=platform is FakePlatform;
+            var result=new ScanResult {
+                ComputerName=preview?"DEMO-PC":Environment.MachineName,
+                OsDescription=preview?"Windows 11（64 位）":SoftwareInventory.ReadOsDescription(),
+                ScannedAt=DateTimeOffset.Now.ToString("o")
+            };
             result.Devices=platform.Devices();
             foreach(string name in Catalog.DriverNames.Concat(Catalog.AppServices.Keys).Distinct(StringComparer.OrdinalIgnoreCase)) {
                 try {var service=platform.Service(name);if(service!=null)result.Services[name]=service;}
@@ -51,7 +56,7 @@ namespace RemoteDriverSwitch
             {"SunloginClient","oray"},{"AweSun","oray"},{"OldAweSun","oray"}
         };
 
-        internal static List<SoftwareInfo> Read(List<Device> devices,IDictionary<string,ServiceState> services,List<string> warnings)
+        internal static List<SoftwareInfo> ReadInstallations(List<string> warnings)
         {
             var result=new List<SoftwareInfo> {
                 new SoftwareInfo {Id="uu",Name="UU远程"},new SoftwareInfo {Id="td",Name="ToDesk"},new SoftwareInfo {Id="oray",Name="向日葵"}
@@ -59,7 +64,13 @@ namespace RemoteDriverSwitch
             var products=result.ToDictionary(item=>item.Id,StringComparer.OrdinalIgnoreCase);
             RegistryView[] views=Environment.Is64BitOperatingSystem?new[]{RegistryView.Registry64,RegistryView.Registry32}:new[]{RegistryView.Registry32};
             foreach(var hive in new[]{RegistryHive.LocalMachine,RegistryHive.CurrentUser})foreach(var view in views)ReadUninstall(hive,view,products,warnings);
+            return result;
+        }
 
+        internal static List<SoftwareInfo> Read(List<Device> devices,IDictionary<string,ServiceState> services,List<string> warnings)
+        {
+            var result=ReadInstallations(warnings);
+            var products=result.ToDictionary(item=>item.Id,StringComparer.OrdinalIgnoreCase);
             foreach(var pair in Catalog.AppServices) {
                 ServiceState service;
                 if(!services.TryGetValue(pair.Key,out service))continue;
