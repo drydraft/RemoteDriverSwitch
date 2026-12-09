@@ -246,17 +246,30 @@ namespace RemoteDriverSwitch
             string completed=products==null?"已确认三款远控的已识别后台进程全部退出。":"已确认本次登录会话中指定远控的已识别后台进程全部退出。";
             for(int pass=0;pass<3;pass++) {
                 var targets=Find(roots,products,session);if(targets.Count==0){Trace(completed);return;}
+                bool gracefulSent=false;
                 foreach(var target in targets) {
                     if(watch.ElapsedMilliseconds>=20000)throw new IOException("等待远控进程退出超时，尚未继续处理驱动。");
                     using(var process=OpenCurrent(target,roots,session))if(process!=null) {
                         Trace("请求退出远控进程："+target.ProductId+" | PID "+target.Id+" | "+target.ExecutablePath);
-                        InvokeWhileRunning(process,process.CloseMainWindow);
+                        if(InvokeWhileRunning(process,process.CloseMainWindow))gracefulSent=true;
                     }
                 }
-                Thread.Sleep(350);
+                if(gracefulSent) {
+                    var waitGraceful=Stopwatch.StartNew();
+                    while(waitGraceful.ElapsedMilliseconds<350) {
+                        bool anyAlive=false;
+                        foreach(var target in targets) {
+                            using(var process=OpenCurrent(target,roots,session))if(process!=null){anyAlive=true;break;}
+                        }
+                        if(!anyAlive)break;
+                        Thread.Sleep(40);
+                    }
+                }
+                bool killedAny=false;
                 foreach(var target in targets) {
                     int remaining=(int)(20000-watch.ElapsedMilliseconds);if(remaining<=0)throw new IOException("等待远控进程退出超时，尚未继续处理驱动。");
                     using(var process=OpenCurrent(target,roots,session))if(process!=null) {
+                        killedAny=true;
                         Trace("结束仍在运行的远控进程："+target.ProductId+" | PID "+target.Id+" | "+target.ExecutablePath);
                         InvokeWhileRunning(process,()=>{
                             process.Kill();
@@ -265,7 +278,7 @@ namespace RemoteDriverSwitch
                         });
                     }
                 }
-                Thread.Sleep(200);
+                if(killedAny)Thread.Sleep(60);
             }
             var remainingProcesses=Find(roots,products,session);
             if(remainingProcesses.Count>0)throw new IOException("远控后台进程退出后重新出现，尚未继续处理驱动："+string.Join("、",remainingProcesses.Select(p=>p.Name+" ("+p.Id+")")));

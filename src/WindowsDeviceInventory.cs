@@ -25,6 +25,24 @@ namespace RemoteDriverSwitch
         private byte[] propertyBytes = new byte[1024];
         private readonly StringBuilder identifier = new StringBuilder(4096);
 
+        internal static Device ReadByInstanceId(string instanceId)
+        {
+            if (string.IsNullOrWhiteSpace(instanceId)) return null;
+            uint devInst;
+            // CM_LOCATE_DEVNODE_NORMAL (0) succeeds only for currently present devices, matching DIGCF_PRESENT.
+            if (CM_Locate_DevNode(out devInst, instanceId, 0) != 0) return null;
+            IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+            if (set == new IntPtr(-1)) throw new Win32Exception();
+            try {
+                var info = new DeviceInfo { Size = DeviceInfoSize };
+                if (!SetupDiOpenDeviceInfo(set, instanceId, IntPtr.Zero, 0, ref info)) return null;
+                return new WindowsDeviceInventory().ReadDevice(set, ref info);
+            }
+            finally {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+        }
+
         internal static List<Device> Read()
         {
             IntPtr set = SetupDiGetClassDevs(IntPtr.Zero, null, IntPtr.Zero, Present | AllClasses);
@@ -131,6 +149,10 @@ namespace RemoteDriverSwitch
             public uint PropertyId;
         }
 
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr classGuid, IntPtr parent);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiOpenDeviceInfo(IntPtr set, string id, IntPtr parent, uint flags, ref DeviceInfo info);
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr SetupDiGetClassDevs(IntPtr guid, string enumerator, IntPtr parent, uint flags);
         [DllImport("setupapi.dll", SetLastError = true)]
@@ -143,6 +165,8 @@ namespace RemoteDriverSwitch
         private static extern bool SetupDiGetDeviceProperty(IntPtr set, ref DeviceInfo data, ref PropertyKey key, out uint type, [Out] byte[] buffer, uint size, out uint needed, uint flags);
         [DllImport("setupapi.dll")]
         private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Locate_DevNodeW")]
+        private static extern uint CM_Locate_DevNode(out uint devInst, string deviceId, uint flags);
         [DllImport("cfgmgr32.dll")]
         private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, uint flags);
         [DllImport("cfgmgr32.dll")]

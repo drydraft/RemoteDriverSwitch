@@ -9,25 +9,63 @@ namespace RemoteDriverSwitch
 {
     public sealed partial class MainForm
     {
-        private static readonly Size DefaultClientDimensions = new Size(648, 418);
-        private static readonly int[] BaseColumnWidths = { 172, 134, 76, 112, 154 };
+        private const int WS_MINIMIZEBOX = 0x00020000;
+        private const int WS_SYSMENU = 0x00080000;
+
+        private static readonly Size DefaultClientDimensions = new Size(920, 560);
+        private static readonly int[] BaseColumnWidths = { 174, 154, 100, 118, 124 };
 
         private UiTheme theme;
-        private Panel headerBar;
-        private Panel softwareStrip;
+        private Panel sidebarPanel;
+        private Label appTitleLabel;
+        private Label appVersionLabel;
+        private Label statusSectionLabel;
+        private Label softwareSectionLabel;
         private readonly Dictionary<string, SoftwareCellCard> softwareCards = new Dictionary<string, SoftwareCellCard>();
-        private Panel workspaceBar;
+        private Label backupTitle;
+        private ActionButton exitButton;
+
+        private Panel mainPane;
+        private Panel mainTopBar;
         private SegmentedSwitch segmentSwitch;
+        private WindowChromeButton minimizeButton;
+        private WindowChromeButton closeButton;
         private Panel workspaceBody;
         private AppleListView appleList;
         private Panel activityHost;
-        private Panel footerBar;
-        private Label trayHint;
-        private ActionButton exitButton;
+        private Panel mainFooter;
 
         private StatusTone currentTone = StatusTone.Neutral;
+        private string rightBadgeText = string.Empty;
+        private StatusTone rightBadgeTone = StatusTone.Neutral;
         private int logEntryCount;
         private bool themeSubscribed;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.Style |= WS_MINIMIZEBOX | WS_SYSMENU;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeUi.ApplyModernWindowChrome(this);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (theme == null) return;
+            using (Pen border = new Pen(theme.WindowBorder, 1f))
+            {
+                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            }
+        }
 
         private void InitializeLayout()
         {
@@ -35,19 +73,17 @@ namespace RemoteDriverSwitch
             Font = theme.BaseFont;
 
             SuspendLayout();
+            DoubleBuffered = true;
             ClientSize = DefaultClientDimensions;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            FormBorderStyle = SystemInformation.HighContrast ? FormBorderStyle.FixedSingle : FormBorderStyle.None;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = theme.SurfaceBack;
             ForeColor = theme.TextPrimary;
             KeyPreview = true;
 
-            BuildHeaderBar();
-            BuildSoftwareStrip();
-            BuildWorkspaceBar();
-            BuildWorkspaceBody();
-            BuildFooterBar();
+            BuildSidebar();
+            BuildMainPane();
 
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -95,85 +131,263 @@ namespace RemoteDriverSwitch
             ApplyThemeToControls();
         }
 
-        private void BuildHeaderBar()
+        private void WireWindowDrag(Control control)
         {
-            headerBar = new Panel
+            if (control == null) return;
+            control.MouseDown += (s, e) =>
             {
-                Location = new Point(0, 0),
-                Size = new Size(648, 90),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                AccessibleName = "当前状态与操作"
+                if (e.Button == MouseButtons.Left && FormBorderStyle == FormBorderStyle.None)
+                {
+                    NativeUi.DragWindow(this);
+                }
             };
-            NativeUi.EnableDoubleBuffering(headerBar);
-            headerBar.Paint += (s, e) =>
+        }
+
+        private void BuildSidebar()
+        {
+            sidebarPanel = new Panel
+            {
+                Location = new Point(1, 1),
+                Size = new Size(248, 558),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left,
+                AccessibleName = "导航与状态侧栏"
+            };
+            NativeUi.EnableDoubleBuffering(sidebarPanel);
+            sidebarPanel.Paint += (s, e) =>
             {
                 if (theme == null) return;
-                float scale = NativeUi.GetDpiScale(headerBar);
-                using (Pen border = new Pen(theme.Border, 1f))
+                Graphics g = e.Graphics;
+                float scale = NativeUi.GetDpiScale(g);
+
+                // Clean right hairline separating sidebar from pure-white workspace
+                using (Pen rightEdge = new Pen(theme.Border, 1f))
                 {
-                    e.Graphics.DrawLine(border, 0, headerBar.Height - 1, headerBar.Width, headerBar.Height - 1);
+                    g.DrawLine(rightEdge, sidebarPanel.Width - 1, 0, sidebarPanel.Width - 1, sidebarPanel.Height);
                 }
-                if (mode != null)
+
+                // Floating transparent vector brand logo (no box, no border!)
+                if (!theme.HighContrast)
                 {
-                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                    float dot = 7f * scale;
-                    float dotX = 16f * scale;
-                    float dotY = mode.Top + (mode.Height - dot) / 2f;
-                    using (SolidBrush brush = new SolidBrush(theme.StatusDot(currentTone)))
+                    Bitmap brand = NativeUi.GetOfficialBrandIcon("brand");
+                    if (brand != null)
                     {
-                        e.Graphics.FillEllipse(brush, dotX, dotY, dot, dot);
+                        int logoSize = (int)Math.Round(26f * scale);
+                        int logoX = (int)Math.Round(20f * scale);
+                        int logoY = (int)Math.Round(15f * scale);
+                        InterpolationMode prev = g.InterpolationMode;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(brand, new Rectangle(logoX, logoY, logoSize, logoSize));
+                        g.InterpolationMode = prev;
                     }
                 }
+
+                // Glowing LED status dot beside mode title
+                if (mode != null)
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    float dot = 8f * scale;
+                    float dotX = (int)Math.Round(20f * scale);
+                    float dotY = mode.Top + (mode.Height - dot) / 2f + 0.5f * scale;
+                    Color dotColor = theme.StatusDot(currentTone);
+                    if (!theme.HighContrast)
+                    {
+                        float halo = dot + 5f * scale;
+                        using (SolidBrush haloBrush = new SolidBrush(Color.FromArgb(38, dotColor)))
+                        {
+                            g.FillEllipse(haloBrush, dotX - (halo - dot) / 2f, dotY - (halo - dot) / 2f, halo, halo);
+                        }
+                    }
+                    using (SolidBrush b = new SolidBrush(dotColor))
+                    {
+                        g.FillEllipse(b, dotX, dotY, dot, dot);
+                    }
+                }
+
+                // Subtle section hairlines (zero card boxes!)
+                int padX = (int)Math.Round(20f * scale);
+                using (Pen div = new Pen(theme.Border, 1f))
+                {
+                    int div1Y = (int)Math.Round(236f * scale);
+                    g.DrawLine(div, padX, div1Y, sidebarPanel.Width - padX, div1Y);
+
+                    int div2Y = sidebarPanel.Height - (int)Math.Round(88f * scale);
+                    g.DrawLine(div, padX, div2Y, sidebarPanel.Width - padX, div2Y);
+                }
             };
-            Controls.Add(headerBar);
+            WireWindowDrag(sidebarPanel);
+            Controls.Add(sidebarPanel);
+
+            appTitleLabel = new Label
+            {
+                Text = "远控驱动开关",
+                Location = new Point(52, 16),
+                AutoSize = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AccessibleName = "应用名称"
+            };
+            WireWindowDrag(appTitleLabel);
+            sidebarPanel.Controls.Add(appTitleLabel);
+
+            appVersionLabel = new Label
+            {
+                Text = AppVersion + (preview ? " 预览" : ""),
+                Location = new Point(156, 19),
+                AutoSize = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AccessibleName = "应用版本"
+            };
+            WireWindowDrag(appVersionLabel);
+            sidebarPanel.Controls.Add(appVersionLabel);
+
+            statusSectionLabel = new Label
+            {
+                Text = "当前状态",
+                Location = new Point(20, 64),
+                Size = new Size(208, 16),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            sidebarPanel.Controls.Add(statusSectionLabel);
 
             mode = new Label
             {
-                Text = "正在扫描，请稍候…",
-                Location = new Point(29, 11),
-                Size = new Size(288, 21),
+                Text = "扫描中…",
+                Location = new Point(35, 84),
+                Size = new Size(195, 24),
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 AccessibleName = "模式状态"
             };
-            headerBar.Controls.Add(mode);
-
-            computer = new Label
-            {
-                Text = "扫描本机环境…",
-                Location = new Point(322, 13),
-                Size = new Size(310, 18),
-                AutoEllipsis = true,
-                TextAlign = ContentAlignment.MiddleRight,
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                AccessibleName = "本机系统信息"
-            };
-            headerBar.Controls.Add(computer);
+            sidebarPanel.Controls.Add(mode);
 
             summary = new Label
             {
-                Text = "扫描完成后可切换。",
-                Location = new Point(16, 34),
-                Size = new Size(616, 17),
+                Text = "正在检测远控组件",
+                Location = new Point(20, 111),
+                Size = new Size(208, 18),
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                AccessibleName = "状态说明"
+                AccessibleName = "状态摘要"
             };
-            headerBar.Controls.Add(summary);
+            sidebarPanel.Controls.Add(summary);
 
-            protect = CreateActionButton("禁用并重启（游戏）", ButtonKind.Primary, 16, 56, 146, 26, 0, AnchorStyles.Top | AnchorStyles.Left, headerBar);
+            protect = CreateActionButton("禁用并重启（游戏）", ButtonKind.Primary, ActionGlyph.Power, 20, 140, 208, 36, 0, AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, sidebarPanel);
             protect.Click += async (s, e) => await Switch(true);
 
-            restore = CreateActionButton("恢复并重启（远控）", ButtonKind.Neutral, 170, 56, 146, 26, 1, AnchorStyles.Top | AnchorStyles.Left, headerBar);
+            restore = CreateActionButton("恢复并重启（远控）", ButtonKind.SecondarySoft, ActionGlyph.Restore, 20, 184, 208, 34, 1, AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, sidebarPanel);
             restore.Click += async (s, e) => await Switch(false);
 
-            refresh = CreateActionButton("重新扫描", ButtonKind.Neutral, 466, 56, 78, 26, 2, AnchorStyles.Top | AnchorStyles.Right, headerBar);
-            refresh.Click += async (s, e) => await RefreshAsync();
-            tips.SetToolTip(refresh, "重新扫描本机远控软件、服务和驱动状态（F5）");
+            softwareSectionLabel = new Label
+            {
+                Text = "远控软件",
+                Location = new Point(20, 252),
+                Size = new Size(208, 16),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            sidebarPanel.Controls.Add(softwareSectionLabel);
 
-            logs = CreateActionButton("备份与日志", ButtonKind.Neutral, 550, 56, 82, 26, 3, AnchorStyles.Top | AnchorStyles.Right, headerBar);
+            string[] ids = { "uu", "td", "oray" };
+            string[] names = { "UU远程", "ToDesk", "向日葵" };
+            for (int i = 0; i < ids.Length; i++)
+            {
+                SoftwareCellCard card = new SoftwareCellCard
+                {
+                    Location = new Point(10, 276 + i * 48),
+                    Size = new Size(228, 44),
+                    AccessibleName = names[i] + "状态"
+                };
+                card.SetInitialName(ids[i], names[i]);
+                softwareCards[ids[i]] = card;
+                sidebarPanel.Controls.Add(card);
+            }
+
+            backupTitle = new Label
+            {
+                Text = "本机备份",
+                Location = new Point(20, 482),
+                Size = new Size(62, 18),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left
+            };
+            sidebarPanel.Controls.Add(backupTitle);
+
+            backupInfo = new Label
+            {
+                Text = "未备份",
+                Location = new Point(84, 482),
+                Size = new Size(144, 18),
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleRight,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                AccessibleName = "备份状态"
+            };
+            sidebarPanel.Controls.Add(backupInfo);
+
+            updateButton = CreateActionButton("检查更新", ButtonKind.Ghost, ActionGlyph.Update, 12, 512, 108, 30, 7, AnchorStyles.Bottom | AnchorStyles.Left, sidebarPanel);
+            updateButton.Click += async (s, e) =>
+            {
+                if (availableUpdate != null) await InstallUpdate();
+                else await CheckUpdates(true);
+            };
+
+            exitButton = CreateActionButton("退出", ButtonKind.GhostDanger, ActionGlyph.Exit, 128, 512, 108, 30, 8, AnchorStyles.Bottom | AnchorStyles.Right, sidebarPanel);
+            exitButton.Click += (s, e) => ExitApplication();
+        }
+
+        private void BuildMainPane()
+        {
+            mainPane = new Panel
+            {
+                Location = new Point(249, 1),
+                Size = new Size(670, 558),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                AccessibleName = "主工作区"
+            };
+            Controls.Add(mainPane);
+
+            mainTopBar = new Panel
+            {
+                Location = new Point(0, 0),
+                Size = new Size(670, 54),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            NativeUi.EnableDoubleBuffering(mainTopBar);
+            mainTopBar.Paint += (s, e) =>
+            {
+                if (theme == null) return;
+                Graphics g = e.Graphics;
+                float scale = NativeUi.GetDpiScale(g);
+                using (Pen border = new Pen(theme.RowDivider, 1f))
+                {
+                    g.DrawLine(border, 0, mainTopBar.Height - 1, mainTopBar.Width, mainTopBar.Height - 1);
+                }
+                if (minimizeButton != null && minimizeButton.Visible && !theme.HighContrast)
+                {
+                    int divX = minimizeButton.Left - (int)Math.Round(8f * scale);
+                    int pad = (int)Math.Round(18f * scale);
+                    using (Pen div = new Pen(theme.Border, 1f))
+                    {
+                        g.DrawLine(div, divX, pad, divX, mainTopBar.Height - pad);
+                    }
+                }
+            };
+            WireWindowDrag(mainTopBar);
+            mainPane.Controls.Add(mainTopBar);
+
+            segmentSwitch = new SegmentedSwitch
+            {
+                Location = new Point(20, 4),
+                Size = new Size(260, 49),
+                TabIndex = 4,
+                AccessibleName = "视图切换"
+            };
+            segmentSwitch.SelectedIndexChanged += (s, e) => ApplyWorkspaceTab();
+            mainTopBar.Controls.Add(segmentSwitch);
+
+            refresh = CreateActionButton("重新扫描", ButtonKind.Ghost, ActionGlyph.Refresh, 386, 12, 90, 30, 2, AnchorStyles.Top | AnchorStyles.Right, mainTopBar);
+            refresh.Click += async (s, e) => await RefreshAsync();
+            tips.SetToolTip(refresh, "重新扫描远控软件、服务和驱动状态（F5）");
+
+            logs = CreateActionButton("备份与日志", ButtonKind.Ghost, ActionGlyph.Folder, 480, 12, 98, 30, 3, AnchorStyles.Top | AnchorStyles.Right, mainTopBar);
             logs.Click += (s, e) =>
             {
                 if (!preview)
@@ -187,94 +401,36 @@ namespace RemoteDriverSwitch
                 }
             };
             tips.SetToolTip(logs, preview ? "预览模式下不打开本机目录" : "打开本机备份与日志目录：" + dataPath);
-        }
 
-        private void BuildSoftwareStrip()
-        {
-            softwareStrip = new Panel
+            minimizeButton = new WindowChromeButton(false)
             {
-                Location = new Point(0, 90),
-                Size = new Size(648, 56),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                AccessibleName = "远程软件状态"
+                Location = new Point(592, 11),
+                Size = new Size(34, 32),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                AccessibleName = "最小化到托盘"
             };
-            softwareStrip.Paint += (s, e) =>
-            {
-                if (theme == null) return;
-                using (Pen border = new Pen(theme.Border, 1f))
-                {
-                    e.Graphics.DrawLine(border, 0, softwareStrip.Height - 1, softwareStrip.Width, softwareStrip.Height - 1);
-                }
-            };
-            Controls.Add(softwareStrip);
+            minimizeButton.Click += (s, e) => { WindowState = FormWindowState.Minimized; };
+            tips.SetToolTip(minimizeButton, "最小化到托盘");
+            mainTopBar.Controls.Add(minimizeButton);
 
-            string[] ids = { "uu", "td", "oray" };
-            string[] names = { "UU远程", "ToDesk", "向日葵" };
-            for (int i = 0; i < ids.Length; i++)
+            closeButton = new WindowChromeButton(true)
             {
-                SoftwareCellCard card = new SoftwareCellCard
-                {
-                    Location = new Point(i * 216, 0),
-                    Size = new Size(216, 55),
-                    DrawRightDivider = i < ids.Length - 1,
-                    AccessibleName = names[i] + "状态"
-                };
-                card.SetInitialName(names[i]);
-                softwareCards[ids[i]] = card;
-                softwareStrip.Controls.Add(card);
-            }
-        }
-
-        private void BuildWorkspaceBar()
-        {
-            workspaceBar = new Panel
-            {
-                Location = new Point(0, 146),
-                Size = new Size(648, 34),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                Location = new Point(628, 11),
+                Size = new Size(34, 32),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                AccessibleName = "关闭窗口"
             };
-            workspaceBar.Paint += (s, e) =>
-            {
-                if (theme == null) return;
-                using (Pen border = new Pen(theme.Border, 1f))
-                {
-                    e.Graphics.DrawLine(border, 0, workspaceBar.Height - 1, workspaceBar.Width, workspaceBar.Height - 1);
-                }
-            };
-            Controls.Add(workspaceBar);
+            closeButton.Click += (s, e) => Close();
+            tips.SetToolTip(closeButton, "隐藏到系统托盘");
+            mainTopBar.Controls.Add(closeButton);
 
-            segmentSwitch = new SegmentedSwitch
-            {
-                Location = new Point(16, 5),
-                Size = new Size(188, 24),
-                TabIndex = 4,
-                AccessibleName = "视图切换"
-            };
-            segmentSwitch.SelectedIndexChanged += (s, e) => ApplyWorkspaceTab();
-            workspaceBar.Controls.Add(segmentSwitch);
-
-            backupInfo = new Label
-            {
-                Text = "首次切换前保存本机原始配置。",
-                Location = new Point(214, 8),
-                Size = new Size(418, 17),
-                AutoEllipsis = true,
-                TextAlign = ContentAlignment.MiddleRight,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                AccessibleName = "备份状态"
-            };
-            workspaceBar.Controls.Add(backupInfo);
-        }
-
-        private void BuildWorkspaceBody()
-        {
             workspaceBody = new Panel
             {
-                Location = new Point(0, 180),
-                Size = new Size(648, 202),
+                Location = new Point(0, 54),
+                Size = new Size(670, 468),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
-            Controls.Add(workspaceBody);
+            mainPane.Controls.Add(workspaceBody);
 
             appleList = new AppleListView
             {
@@ -301,7 +457,7 @@ namespace RemoteDriverSwitch
             activityHost = new Panel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(16, 10, 10, 10),
+                Padding = new Padding(24, 14, 20, 14),
                 Visible = false
             };
             workspaceBody.Controls.Add(activityHost);
@@ -318,53 +474,65 @@ namespace RemoteDriverSwitch
                 AccessibleName = "运行记录"
             };
             activityHost.Controls.Add(activity);
-        }
 
-        private void BuildFooterBar()
-        {
-            footerBar = new Panel
+            mainFooter = new Panel
             {
-                Location = new Point(0, 382),
-                Size = new Size(648, 36),
+                Location = new Point(0, 522),
+                Size = new Size(670, 36),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
-            footerBar.Paint += (s, e) =>
+            NativeUi.EnableDoubleBuffering(mainFooter);
+            mainFooter.Paint += (s, e) =>
             {
                 if (theme == null) return;
-                using (Pen border = new Pen(theme.Border, 1f))
+                Graphics g = e.Graphics;
+                float scale = NativeUi.GetDpiScale(g);
+                using (Pen topLine = new Pen(theme.RowDivider, 1f))
                 {
-                    e.Graphics.DrawLine(border, 0, 0, footerBar.Width, 0);
+                    g.DrawLine(topLine, 0, 0, mainFooter.Width, 0);
+                }
+                if (!string.IsNullOrEmpty(rightBadgeText))
+                {
+                    int padRight = (int)Math.Round(24f * scale);
+                    Font f = theme.SmallFont;
+                    Color color = theme.StatusText(rightBadgeTone);
+                    Size sz = TextRenderer.MeasureText(g, rightBadgeText, f, new Size(260, mainFooter.Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                    int textX = mainFooter.Width - padRight - sz.Width;
+                    if (!theme.HighContrast)
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        float dot = 6.5f * scale;
+                        float dotX = textX - dot - 6f * scale;
+                        float dotY = (mainFooter.Height - dot) / 2f;
+                        using (SolidBrush db = new SolidBrush(theme.StatusDot(rightBadgeTone)))
+                        {
+                            g.FillEllipse(db, dotX, dotY, dot, dot);
+                        }
+                    }
+                    TextRenderer.DrawText(g, rightBadgeText, f, new Rectangle(textX - 2, 0, sz.Width + 4, mainFooter.Height), color, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                 }
             };
-            Controls.Add(footerBar);
+            mainPane.Controls.Add(mainFooter);
 
-            trayHint = new Label
+            computer = new Label
             {
-                Text = "关闭窗口后驻留托盘；右键托盘图标可退出。",
-                Location = new Point(16, 10),
-                Size = new Size(438, 16),
+                Text = "扫描本机环境…",
+                Location = new Point(24, 9),
+                Size = new Size(380, 18),
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                AccessibleName = "本机系统信息"
             };
-            footerBar.Controls.Add(trayHint);
-
-            updateButton = CreateActionButton("检查更新", ButtonKind.Neutral, 466, 6, 78, 24, 7, AnchorStyles.Top | AnchorStyles.Right, footerBar);
-            updateButton.Click += async (s, e) =>
-            {
-                if (availableUpdate != null) await InstallUpdate();
-                else await CheckUpdates(true);
-            };
-
-            exitButton = CreateActionButton("退出", ButtonKind.Neutral, 550, 6, 82, 24, 8, AnchorStyles.Top | AnchorStyles.Right, footerBar);
-            exitButton.Click += (s, e) => ExitApplication();
+            mainFooter.Controls.Add(computer);
         }
 
-        private ActionButton CreateActionButton(string text, ButtonKind kind, int x, int y, int width, int height, int tabIndex, AnchorStyles anchor, Control parent = null)
+        private ActionButton CreateActionButton(string text, ButtonKind kind, ActionGlyph glyph, int x, int y, int width, int height, int tabIndex, AnchorStyles anchor, Control parent = null)
         {
             ActionButton button = new ActionButton(kind)
             {
                 Text = text,
+                Glyph = glyph,
                 Location = new Point(x, y),
                 Size = new Size(width, height),
                 TabIndex = tabIndex,
@@ -406,7 +574,7 @@ namespace RemoteDriverSwitch
             int used = 0;
             for (int i = 0; i < last; i++) used += list.Columns[i].Width;
             int available = list.ClientSize.Width - used;
-            if (available >= 60) list.Columns[last].Width = available;
+            if (available >= 80) list.Columns[last].Width = available;
             if (segmentSwitch != null) segmentSwitch.SetLabel(0, "组件与驱动 (" + list.Items.Count + ")");
         }
 
@@ -417,25 +585,45 @@ namespace RemoteDriverSwitch
             BackColor = theme.SurfaceBack;
             ForeColor = theme.TextPrimary;
 
-            headerBar.BackColor = theme.ChromeBack;
-            mode.BackColor = theme.ChromeBack;
+            sidebarPanel.BackColor = theme.SidebarBack;
+            appTitleLabel.BackColor = theme.SidebarBack;
+            appTitleLabel.Font = theme.AppTitleFont;
+            appTitleLabel.ForeColor = theme.TextPrimary;
+            appVersionLabel.BackColor = theme.SidebarBack;
+            appVersionLabel.Font = theme.MicroFont;
+            appVersionLabel.ForeColor = theme.TextMuted;
+            appVersionLabel.Left = appTitleLabel.Right + 5;
+            appVersionLabel.Top = appTitleLabel.Top + Math.Max(0, (appTitleLabel.Height - appVersionLabel.Height) / 2) + 1;
+
+            statusSectionLabel.BackColor = theme.SidebarBack;
+            statusSectionLabel.Font = theme.MicroFont;
+            statusSectionLabel.ForeColor = theme.TextMuted;
+            mode.BackColor = theme.SidebarBack;
             mode.Font = theme.TitleFont;
-            computer.BackColor = theme.ChromeBack;
-            computer.Font = theme.SmallFont;
-            computer.ForeColor = theme.TextMuted;
-            summary.BackColor = theme.ChromeBack;
+            summary.BackColor = theme.SidebarBack;
             summary.Font = theme.SmallFont;
-            summary.ForeColor = theme.TextSecondary;
             ApplyStatusBannerStyle();
 
-            softwareStrip.BackColor = theme.SurfaceBack;
+            softwareSectionLabel.BackColor = theme.SidebarBack;
+            softwareSectionLabel.Font = theme.MicroFont;
+            softwareSectionLabel.ForeColor = theme.TextMuted;
             foreach (SoftwareCellCard card in softwareCards.Values) card.ApplyTheme(theme);
 
-            workspaceBar.BackColor = theme.ChromeBack;
-            segmentSwitch.ApplyTheme(theme);
-            backupInfo.BackColor = theme.ChromeBack;
-            backupInfo.Font = theme.SmallFont;
+            backupTitle.BackColor = theme.SidebarBack;
+            backupTitle.Font = theme.MicroFont;
+            backupTitle.ForeColor = theme.TextMuted;
+            backupInfo.BackColor = theme.SidebarBack;
+            backupInfo.Font = theme.MicroFont;
             backupInfo.ForeColor = theme.TextSecondary;
+
+            mainPane.BackColor = theme.SurfaceBack;
+            mainTopBar.BackColor = theme.ChromeBack;
+            segmentSwitch.ApplyTheme(theme);
+            bool customChrome = FormBorderStyle == FormBorderStyle.None && !theme.HighContrast;
+            minimizeButton.Visible = customChrome;
+            closeButton.Visible = customChrome;
+            minimizeButton.ApplyTheme(theme);
+            closeButton.ApplyTheme(theme);
 
             workspaceBody.BackColor = theme.SurfaceBack;
             appleList.ApplyTheme(theme);
@@ -446,10 +634,10 @@ namespace RemoteDriverSwitch
             activity.BackColor = theme.SurfaceBack;
             activity.ForeColor = theme.TextSecondary;
 
-            footerBar.BackColor = theme.ChromeBack;
-            trayHint.BackColor = theme.ChromeBack;
-            trayHint.Font = theme.SmallFont;
-            trayHint.ForeColor = theme.TextMuted;
+            mainFooter.BackColor = theme.SurfaceBack;
+            computer.BackColor = theme.SurfaceBack;
+            computer.Font = theme.SmallFont;
+            computer.ForeColor = theme.TextMuted;
 
             ApplyActionButtonTheme(protect);
             ApplyActionButtonTheme(restore);
@@ -467,6 +655,21 @@ namespace RemoteDriverSwitch
             if (styled != null) styled.ApplyTheme(theme);
         }
 
+        private void UpdateSwitchActionEmphasis(bool preferRestore)
+        {
+            ActionButton protectBtn = protect as ActionButton;
+            ActionButton restoreBtn = restore as ActionButton;
+            if (protectBtn != null) protectBtn.Kind = preferRestore ? ButtonKind.SecondarySoft : ButtonKind.Primary;
+            if (restoreBtn != null) restoreBtn.Kind = preferRestore ? ButtonKind.Primary : ButtonKind.SecondarySoft;
+        }
+
+        private void SetWorkspaceSummaryBadge(string text, StatusTone tone)
+        {
+            rightBadgeText = text ?? string.Empty;
+            rightBadgeTone = tone;
+            if (mainFooter != null) mainFooter.Invalidate();
+        }
+
         private void SetStatusBanner(string title, string detail, StatusTone tone, string badge)
         {
             currentTone = tone;
@@ -479,7 +682,8 @@ namespace RemoteDriverSwitch
         {
             if (theme == null) return;
             mode.ForeColor = theme.HighContrast ? theme.TextPrimary : (currentTone == StatusTone.Error ? theme.StatusText(StatusTone.Error) : theme.TextPrimary);
-            headerBar.Invalidate();
+            summary.ForeColor = theme.HighContrast ? theme.TextSecondary : (currentTone == StatusTone.Error ? theme.StatusText(StatusTone.Error) : theme.TextMuted);
+            if (sidebarPanel != null) sidebarPanel.Invalidate();
         }
 
         private void RenderSoftwareRow(SoftwareInfo app)
@@ -491,10 +695,10 @@ namespace RemoteDriverSwitch
             card.UpdateSoftware(app);
 
             string statusSummary = app.Installed
-                ? "程序进程" + (app.ProcessRunning ? "运行中" : "未发现") + " | 远控服务" + (app.ServiceDetected ? (app.ServiceRunning ? "运行中" : "已停止") : "未发现")
+                ? "进程：" + (app.ProcessRunning ? "运行中" : "未发现") + " | 服务：" + (app.ServiceDetected ? (app.ServiceRunning ? "运行中" : "已停止") : "未发现")
                 : "未检测到";
-            string tooltip = app.Name + "：" + statusSummary
-                + (app.Version.Length > 0 ? "  v" + app.Version : "")
+            string tooltip = app.Name + (app.Version.Length > 0 ? " v" + app.Version : "")
+                + Environment.NewLine + statusSummary
                 + (app.InstallPath.Length > 0 ? Environment.NewLine + "路径：" + app.InstallPath : "")
                 + (app.Evidence != null && app.Evidence.Count > 0 ? Environment.NewLine + string.Join(Environment.NewLine, app.Evidence) : "");
             tips.SetToolTip(card, tooltip);
@@ -536,7 +740,7 @@ namespace RemoteDriverSwitch
             }
             else
             {
-                row.SubItems[2].ForeColor = readOnlyExtra ? theme.TextMuted : theme.TextPrimary;
+                row.SubItems[2].ForeColor = readOnlyExtra ? theme.TextMuted : theme.TextSecondary;
             }
 
             if (driver == "设备级切换" || driver == "只读展示")
@@ -545,7 +749,7 @@ namespace RemoteDriverSwitch
             }
             else if (driver.IndexOf("禁用·未加载", StringComparison.Ordinal) >= 0)
             {
-                row.SubItems[3].ForeColor = theme.StatusText(StatusTone.Info);
+                row.SubItems[3].ForeColor = theme.TextSecondary;
             }
             else
             {
@@ -560,9 +764,8 @@ namespace RemoteDriverSwitch
             else if (check == "符合目标" || check == "已恢复")
             {
                 row.SubItems[4].ForeColor = theme.StatusText(StatusTone.Success);
-                row.SubItems[4].Font = theme.BoldFont;
             }
-            else if (check == "配置已写入，待重启" || check == "重启后继续恢复")
+            else if (check == "待重启" || check == "配置已写入，待重启" || check == "重启后继续恢复")
             {
                 row.SubItems[4].ForeColor = theme.StatusText(StatusTone.Warning);
             }
@@ -576,7 +779,7 @@ namespace RemoteDriverSwitch
         {
             ActionButton styled = updateButton as ActionButton;
             if (styled == null) return;
-            styled.Kind = availableUpdate != null && !installingUpdate ? ButtonKind.Primary : ButtonKind.Neutral;
+            styled.Kind = availableUpdate != null && !installingUpdate ? ButtonKind.SecondaryAccent : ButtonKind.Ghost;
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

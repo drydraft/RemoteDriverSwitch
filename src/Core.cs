@@ -471,7 +471,8 @@ namespace RemoteDriverSwitch
             if(s.Startups.Count>0)s.Version=2;
             Validate(s);
             var presentStartups=s.Startups.Where(startup=>VerifyStartupSlot(startup)!=null).ToList();
-            foreach(var record in s.Devices)Locate(record,s);
+            var preflightDevices=platform.Devices();
+            foreach(var record in s.Devices)Locate(record,s,preflightDevices);
             var appsBeforeAttempt=s.Apps.Select(app=>platform.Service(app.Name)).ToList();
             foreach(var app in appsBeforeAttempt){if(app==null)throw new InvalidOperationException("远控服务在切换前已变化，请重新扫描。");CheckService(app,true);}
             string phaseBeforeAttempt=s.Phase;bool driverStage=false;
@@ -530,7 +531,8 @@ namespace RemoteDriverSwitch
         {
             platform.EnsureReady();
             var s=Current();if(s==null)throw new InvalidOperationException("尚无切换前的备份，请先使用游戏模式。");
-            foreach(var record in s.Devices)Locate(record,s);
+            var preflightDevices=platform.Devices();
+            foreach(var record in s.Devices)Locate(record,s,preflightDevices);
             try {RestoreInternal(s,false);return s;}
             catch(Exception e){s.Phase="RecoveryRequired";store.Save(s);Note("恢复未完成："+e.Message);throw;}
         }

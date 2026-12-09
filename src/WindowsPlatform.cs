@@ -130,15 +130,15 @@ namespace RemoteDriverSwitch
         {
             var target=Catalog.Targets.FirstOrDefault(t=>t.Matches(device));
             if(target==null)throw new InvalidOperationException("设备身份不在固定清单内。");
-            var before=Devices().FirstOrDefault(d=>string.Equals(d.InstanceId,device.InstanceId,StringComparison.OrdinalIgnoreCase));
+            var before=WindowsDeviceInventory.ReadByInstanceId(device.InstanceId);
             if(before==null||!target.Matches(before))throw new InvalidOperationException("设备已退出枚举或身份已变化："+device.InstanceId);
             Trace("设备切换前："+Describe(before));
             if(enabled){EnableNative(device,before,target);return;}
             string executable=Path.Combine(Environment.SystemDirectory,"pnputil.exe");
             var result=DeviceCommandRunner.Run(executable,(enabled?"/enable-device ":"/disable-device ")+Quote(device.InstanceId),60000,Trace);
             Device current=null;string lastDescription=null;
-            for(int attempt=0;attempt<12;attempt++) {
-                current=Devices().FirstOrDefault(d=>string.Equals(d.InstanceId,device.InstanceId,StringComparison.OrdinalIgnoreCase));
+            for(int attempt=0;attempt<60;attempt++) {
+                current=WindowsDeviceInventory.ReadByInstanceId(device.InstanceId);
                 if(current!=null&&!target.Matches(current))throw new InvalidOperationException("切换后设备身份发生变化，已停止验证："+device.InstanceId);
                 string description=Describe(current);
                 if(description!=lastDescription){Trace("设备切换后："+description);lastDescription=description;}
@@ -146,7 +146,7 @@ namespace RemoteDriverSwitch
                 if(!enabled&&(current==null||current.Disabled))return;
                 if(enabled&&current!=null&&!current.Disabled&&current.Problem==0)return;
                 if(TransitionNeedsReboot(result.ExitCode,before,current)){Trace("设备状态切换已接受，Windows 要求重启后生效："+device.InstanceId);return;}
-                Thread.Sleep(250);
+                Thread.Sleep(50);
             }
             string reason=!enabled&&before.RawStatus!=0&&(before.RawStatus&0x2000)==0?"；Windows 未将此设备标记为可在线禁用":"";
             throw new InvalidOperationException("操作结束后设备状态未符合预期："+device.Name+"；返回码 "+result.ExitCode+"；"+Describe(current)+reason+"。命令输出已记录日志。");
@@ -157,8 +157,8 @@ namespace RemoteDriverSwitch
             var result=NativeDeviceState.EnableDevice(before,Trace);
             bool pending=result.Decision==NativeEnableDecision.RebootRequired;
             Device current=null;string lastDescription=null;
-            for(int attempt=0;attempt<12;attempt++) {
-                current=Devices().FirstOrDefault(d=>string.Equals(d.InstanceId,requested.InstanceId,StringComparison.OrdinalIgnoreCase));
+            for(int attempt=0;attempt<60;attempt++) {
+                current=WindowsDeviceInventory.ReadByInstanceId(requested.InstanceId);
                 if(current!=null&&!target.Matches(current))throw new InvalidOperationException("原生启用后设备身份发生变化："+requested.InstanceId);
                 string description=Describe(current);if(description!=lastDescription){Trace("原生启用后："+description);lastDescription=description;}
                 if(result.Decision==NativeEnableDecision.Failed) {
@@ -171,7 +171,7 @@ namespace RemoteDriverSwitch
                     requested.RebootRequired=true;Trace("启用配置已恢复，当前服务尚未加载，待重启核验："+requested.InstanceId);return;
                 }
                 if(TransitionNeedsReboot(0,before,current)){requested.RebootRequired=true;Trace("设备启用后出现新的重启要求："+requested.InstanceId);return;}
-                System.Threading.Thread.Sleep(250);
+                System.Threading.Thread.Sleep(50);
             }
             throw new InvalidOperationException("原生启用后设备状态未符合预期："+requested.Name+"；"+Describe(current)+"；"+result.Describe());
         }
