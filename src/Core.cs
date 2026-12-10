@@ -141,10 +141,44 @@ namespace RemoteDriverSwitch
         {
             CheckDirectoryPath(path);
             var acl = new System.Security.AccessControl.DirectorySecurity();
+            var admins = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid,null);
+            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid,null);
+#if TESTS || UPDATE_FIXTURE
+            using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                acl.SetOwner(id.User);
+                acl.SetAccessRuleProtection(true,false);
+                foreach(var sid in new[]{admins,system,id.User})
+                    acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(sid,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.InheritanceFlags.ContainerInherit|System.Security.AccessControl.InheritanceFlags.ObjectInherit,System.Security.AccessControl.PropagationFlags.None,System.Security.AccessControl.AccessControlType.Allow));
+            }
+#else
+            acl.SetOwner(admins);
             acl.SetAccessRuleProtection(true,false);
-            foreach(var sid in new[]{System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid,System.Security.Principal.WellKnownSidType.LocalSystemSid})
-                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier(sid,null),System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.InheritanceFlags.ContainerInherit|System.Security.AccessControl.InheritanceFlags.ObjectInherit,System.Security.AccessControl.PropagationFlags.None,System.Security.AccessControl.AccessControlType.Allow));
+            foreach(var sid in new[]{admins,system})
+                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(sid,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.InheritanceFlags.ContainerInherit|System.Security.AccessControl.InheritanceFlags.ObjectInherit,System.Security.AccessControl.PropagationFlags.None,System.Security.AccessControl.AccessControlType.Allow));
+#endif
             new DirectoryInfo(path).SetAccessControl(acl);
+        }
+        internal static void SecureFile(string path)
+        {
+            CheckDirectoryPath(Path.GetDirectoryName(path));
+            if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)throw new IOException("目标文件不能是目录或链接："+path);
+            var acl = new System.Security.AccessControl.FileSecurity();
+            var admins = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid,null);
+            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid,null);
+#if TESTS || UPDATE_FIXTURE
+            using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                acl.SetOwner(id.User);
+                acl.SetAccessRuleProtection(true,false);
+                foreach(var sid in new[]{admins,system,id.User})
+                    acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(sid,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+            }
+#else
+            acl.SetOwner(admins);
+            acl.SetAccessRuleProtection(true,false);
+            foreach(var sid in new[]{admins,system})
+                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(sid,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+#endif
+            File.SetAccessControl(path,acl);
         }
         private string StateFile { get { return Path.Combine(Root,"state.json"); } }
         public Snapshot Load()

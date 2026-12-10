@@ -40,7 +40,7 @@ namespace RemoteDriverSwitch
         private static readonly SecurityIdentifier SystemAccount = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         private static string DataRoot {
             get {
-#if UPDATE_FIXTURE
+#if TESTS || UPDATE_FIXTURE
                 if (TestDataRoot != null) return TestDataRoot;
 #endif
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RemoteDriverSwitch");
@@ -48,17 +48,18 @@ namespace RemoteDriverSwitch
         }
         private static string UpdateRoot {
             get {
-#if UPDATE_FIXTURE
+#if TESTS || UPDATE_FIXTURE
                 if (TestDataRoot != null) return Path.Combine(TestDataRoot, "update");
 #endif
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteDriverSwitch.Update");
             }
         }
+        internal static string UpdateRootPath { get { return UpdateRoot; } }
 #if TESTS || UPDATE_FIXTURE
         private static SecurityIdentifier TestUser { get { using (var id=WindowsIdentity.GetCurrent()) return id.User; } }
+        internal static string TestDataRoot;
 #endif
 #if UPDATE_FIXTURE
-        internal static string TestDataRoot;
         internal static Action<Version, string> TestStage;
 #endif
 
@@ -83,11 +84,18 @@ namespace RemoteDriverSwitch
 
         internal static bool IsAvailable(string dataPath, string executable)
         {
+            string ignored;
+            return TryCheckAvailable(dataPath, executable, out ignored);
+        }
+
+        internal static bool TryCheckAvailable(string dataPath, string executable, out string reason)
+        {
+            reason = null;
             try { ValidateDestination(dataPath, executable); return true; }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-            catch (ArgumentException) { return false; }
-            catch (InvalidOperationException) { return false; }
+            catch (IOException error) { reason = error.Message; return false; }
+            catch (UnauthorizedAccessException error) { reason = error.Message; return false; }
+            catch (ArgumentException error) { reason = error.Message; return false; }
+            catch (InvalidOperationException error) { reason = error.Message; return false; }
         }
 
         private static void ValidateDestination(string dataPath, string executable)
@@ -95,16 +103,20 @@ namespace RemoteDriverSwitch
             if (!SamePath(dataPath, DataRoot))
                 throw new InvalidOperationException("当前数据目录不支持自动更新。");
             if (Exists(Path.Combine(dataPath, "resume.json")))
-                throw new IOException("请完成重启核验后，再打开原便携版更新。");
+                throw new IOException("当前有待完成的重启核验任务。请先重启电脑完成核验后再更新。");
+            if (string.IsNullOrWhiteSpace(executable))
+                throw new IOException("无法确认原程序位置。请从托盘右键“退出”，再重新打开原位置的程序更新。");
             string path = Path.GetFullPath(executable);
             if (path.StartsWith(Path.GetFullPath(dataPath) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
                 path.StartsWith(UpdateRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("请打开原便携版更新。");
+                throw new IOException("当前窗口运行于重启核验副本，未记录原程序位置。请从托盘右键“退出”，再重新打开原位置的程序更新。");
             if (!Path.IsPathRooted(executable) || path.Length < 3 || path[1] != ':' || path[2] != '\\' || path.IndexOf(':', 2) >= 0)
-                throw new IOException("请先将便携版移至本地文件夹。");
+                throw new IOException("当前程序不在本地磁盘路径中，请先移至本地文件夹后再更新。");
+            if (!Exists(path))
+                throw new IOException("找不到原程序文件（" + path + "），可能已被移动或删除。请从托盘右键“退出”，再重新打开当前位置的程序更新。");
             CheckOrdinaryFile(path);
             if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
-                throw new IOException("当前便携版程序是只读文件。");
+                throw new IOException("当前程序文件为只读属性，取消只读后即可自动更新。");
         }
 
         internal static void Start(Version version, string dataPath, string executable)
@@ -334,18 +346,37 @@ namespace RemoteDriverSwitch
             MessageBox.Show(message, "更新未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
-        private static void ValidateParentImage(string image, string target, string hash)
+        private static bool IsUpdateRunnerImage(string image)
+        {
+            string directory = Path.GetDirectoryName(image);
+            if (string.IsNullOrEmpty(directory)) return false;
+            string parent = Path.GetDirectoryName(directory);
+            return !string.IsNullOrEmpty(parent) &&
+                SamePath(parent, UpdateRoot) &&
+                string.Equals(Path.GetFileName(image), RunName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsResumeRunnerImage(string image)
+        {
+            return SamePath(image, WindowsResume.PinnedExecutable(DataRoot));
+        }
+
+        internal static void ValidateParentImage(string image, string target, string hash)
         {
             if (SamePath(image, target)) return;
             string directory = Path.GetDirectoryName(image);
-            if (!SamePath(Path.GetDirectoryName(directory), UpdateRoot) ||
-                !string.Equals(Path.GetFileName(image), RunName, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("无法确认当前程序的位置。");
+            string trustedRoot;
+            if (IsUpdateRunnerImage(image)) trustedRoot = UpdateRoot;
+            else if (IsResumeRunnerImage(image)) trustedRoot = DataRoot;
+            else throw new IOException("无法确认当前程序的位置。");
             using (AcquireDirectories(directory)) {
-                VerifyDirectory(UpdateRoot);
+                VerifyDirectory(trustedRoot);
                 VerifyDirectory(directory);
                 VerifyPrivateFile(image);
-                CheckDigest(image, hash);
+                using (var file = LockFile(image)) {
+                    if (!string.Equals(Digest(file), hash, StringComparison.Ordinal))
+                        throw new IOException("原位置的程序文件已变更，与当前运行的副本不一致。请从托盘右键“退出”，再打开原位置的程序更新。");
+                }
             }
         }
 

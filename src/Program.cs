@@ -73,7 +73,12 @@ namespace RemoteDriverSwitch
                         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))throw new InvalidOperationException("请右键程序，选择“以管理员身份运行”。");
                         platform=new WindowsPlatform();dataPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"RemoteDriverSwitch");store=new FileStore(dataPath,true);
                     }
-                    string portablePath=updateReceipt==null?Application.ExecutablePath:PortableUpdate.TargetPath(updateReceipt);
+                    string portablePath=Application.ExecutablePath;
+                    if(updateReceipt!=null)portablePath=PortableUpdate.TargetPath(updateReceipt);
+                    else if(!preview) {
+                        try{portablePath=new WindowsResume(dataPath).ResolveSourceExecutable(platform,Application.ExecutablePath);}
+                        catch(Exception){portablePath=Application.ExecutablePath;}
+                    }
                     using(var form=new MainForm(platform,store,dataPath,preview,portablePath)) {
                         var handle=form.Handle;
                         if(updateReceipt!=null)form.Shown+=(sender,e)=>PortableUpdate.Ready(updateReceipt);
@@ -214,8 +219,10 @@ namespace RemoteDriverSwitch
             RestoreWindow();
             var version=availableUpdate;
             string executable=portablePath;
-            if(!PortableUpdate.IsAvailable(dataPath,executable)) {
-                if(MessageBox.Show(this,"当前无法就地更新。请等重启核验结束，从托盘退出工具，再从可写文件夹打开原便携版。\n\n现在打开 GitHub 下载页？","立即更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)OpenReleasePage(version);
+            string reason;
+            if(!PortableUpdate.TryCheckAvailable(dataPath,executable,out reason)) {
+                string message=string.IsNullOrWhiteSpace(reason)?"当前无法就地更新。请等重启核验结束，从托盘退出工具，再打开原位置的程序更新。":reason;
+                if(MessageBox.Show(this,message+"\n\n现在打开 GitHub 下载页？","立即更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)OpenReleasePage(version);
                 return;
             }
             installingUpdate=true;
@@ -281,7 +288,7 @@ namespace RemoteDriverSwitch
                         if(WindowsResume.Ready(pending,value.BootId)&&WindowsResume.GoalMatches(pending,snapshot)) {
                             try {
                                 engine.ContinueRestoreAfterReboot();snapshot=engine.Current();
-                                if(snapshot.PendingDevices.Count>0)resume.Prepare(platform,snapshot,Application.ExecutablePath);
+                                if(snapshot.PendingDevices.Count>0)resume.Prepare(platform,snapshot,Application.ExecutablePath,portablePath);
                             }catch(Exception error){continuationError=error.Message;store.Log("重启后继续恢复未完成："+error.Message);snapshot=engine.Current();}
                             value=ScanResult.Capture(platform);
                         }
@@ -408,7 +415,7 @@ namespace RemoteDriverSwitch
             SetBusy(true);SetStatusBanner("切换中…",game?"正在停用远控组件与服务":"正在按备份恢复原配置",StatusTone.Info,"切换中");Update();
             Exception failure=null;
             try {
-                await Task.Run(()=>{if(game)engine.Protect();else engine.Restore();if(resume!=null){resume.Prepare(platform,engine.Current(),Application.ExecutablePath);store.Log("已安排本次重启后的自动启动核验。");}});
+                await Task.Run(()=>{if(game)engine.Protect();else engine.Restore();if(resume!=null){resume.Prepare(platform,engine.Current(),Application.ExecutablePath,portablePath);store.Log("已安排本次重启后的自动启动核验。");}});
             }catch(Exception error){failure=error;}
             await RefreshAsync(true);
             if(failure!=null){MessageBox.Show(this,failure.Message+"\n\n原始备份已保留，可查看日志并重试恢复。","切换未完成",MessageBoxButtons.OK,MessageBoxIcon.Error);return;}

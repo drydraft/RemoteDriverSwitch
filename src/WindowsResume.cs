@@ -12,16 +12,39 @@ namespace RemoteDriverSwitch
     public sealed class ResumeRecord
     {
         public int Version=1;
-        public string MachineId,UserSid,BootBefore,SnapshotCreated,ExpectedPhase,CreatedUtc;
+        public string MachineId,UserSid,BootBefore,SnapshotCreated,ExpectedPhase,CreatedUtc,SourceExecutable;
     }
     // Only armed after a successful mode change and an explicit restart choice.
     public sealed class WindowsResume
     {
+        private sealed class VerificationArchive
+        {
+            public ResumeRecord Expected { get; set; }
+        }
         private readonly string root;
         private string PendingPath {get{return Path.Combine(root,"resume.json");}}
+        private string VerificationPath {get{return Path.Combine(root,"last-verification.json");}}
         private static string UserSid {get{return WindowsIdentity.GetCurrent().User.Value;}}
         public WindowsResume(string root){this.root=root;}
         public static string TaskName(string sid){return "RemoteDriverSwitch-Resume-"+sid;}
+        public static string PinnedExecutable(string root){return Path.Combine(Path.Combine(root,"app"),"RemoteDriverSwitch.exe");}
+        internal static bool IsExternalExecutablePath(string candidate,string dataRoot,string updateRoot)
+        {
+            if(string.IsNullOrWhiteSpace(candidate)||!Path.IsPathRooted(candidate))return false;
+            string full;
+            try{full=Path.GetFullPath(candidate);}
+            catch(ArgumentException){return false;}
+            catch(NotSupportedException){return false;}
+            catch(PathTooLongException){return false;}
+            if(full.Length<3||full[1]!=':'||full[2]!='\\'||full.IndexOf(':',2)>=0)return false;
+            string dataPrefix=Path.GetFullPath(dataRoot).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar)+Path.DirectorySeparatorChar;
+            if(full.StartsWith(dataPrefix,StringComparison.OrdinalIgnoreCase))return false;
+            if(!string.IsNullOrWhiteSpace(updateRoot)) {
+                string updatePrefix=Path.GetFullPath(updateRoot).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar)+Path.DirectorySeparatorChar;
+                if(full.StartsWith(updatePrefix,StringComparison.OrdinalIgnoreCase))return false;
+            }
+            return true;
+        }
         public static string BuildTaskXml(string sid,string executable)
         {
             new SecurityIdentifier(sid);
@@ -65,20 +88,48 @@ namespace RemoteDriverSwitch
             using(var stream=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)){stream.Write(data,0,data.Length);stream.Flush(true);}
             if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
         }
-        public void Prepare(IPlatform platform,Snapshot snapshot,string sourceExecutable)
+        internal string PinExecutable(string sourceExecutable)
         {
-            if(snapshot==null||(snapshot.Phase!="Protected"&&snapshot.Phase!="Restored"))throw new InvalidOperationException("当前配置尚未切换完成，不能安排自动启动核验。");
             FileStore.CheckDirectoryPath(root);
             string appDirectory=Path.Combine(root,"app");FileStore.CheckDirectoryPath(appDirectory);Directory.CreateDirectory(appDirectory);FileStore.SecureDirectory(appDirectory);
-            string pinned=Path.Combine(appDirectory,"RemoteDriverSwitch.exe");
+            string pinned=PinnedExecutable(root);
             if(!string.Equals(Path.GetFullPath(sourceExecutable),Path.GetFullPath(pinned),StringComparison.OrdinalIgnoreCase)) {
                 string stage=pinned+"."+Guid.NewGuid().ToString("N")+".tmp";
-                try{File.Copy(sourceExecutable,stage,false);if(File.Exists(pinned))File.Replace(stage,pinned,null);else File.Move(stage,pinned);}finally{if(File.Exists(stage))File.Delete(stage);}
+                try{File.Copy(sourceExecutable,stage,false);FileStore.SecureFile(stage);if(File.Exists(pinned))File.Replace(stage,pinned,null);else File.Move(stage,pinned);}finally{if(File.Exists(stage))File.Delete(stage);}
             }
-            var record=new ResumeRecord {MachineId=platform.MachineId,UserSid=UserSid,BootBefore=platform.BootId,SnapshotCreated=snapshot.CreatedUtc,ExpectedPhase=snapshot.Phase,CreatedUtc=DateTime.UtcNow.ToString("o")};
+            FileStore.SecureFile(pinned);
+            return pinned;
+        }
+        internal ResumeRecord CreateRecord(IPlatform platform,Snapshot snapshot,string originalExecutable)
+        {
+            string recorded=IsExternalExecutablePath(originalExecutable,root,PortableUpdate.UpdateRootPath)?Path.GetFullPath(originalExecutable):null;
+            return new ResumeRecord {MachineId=platform.MachineId,UserSid=UserSid,BootBefore=platform.BootId,SnapshotCreated=snapshot.CreatedUtc,ExpectedPhase=snapshot.Phase,CreatedUtc=DateTime.UtcNow.ToString("o"),SourceExecutable=recorded};
+        }
+        public void Prepare(IPlatform platform,Snapshot snapshot,string sourceExecutable,string originalExecutable=null)
+        {
+            if(snapshot==null||(snapshot.Phase!="Protected"&&snapshot.Phase!="Restored"))throw new InvalidOperationException("当前配置尚未切换完成，不能安排自动启动核验。");
+            string pinned=PinExecutable(sourceExecutable);
+            var record=CreateRecord(platform,snapshot,originalExecutable??sourceExecutable);
             WriteJson(PendingPath,record);
             try{Register(record.UserSid,BuildTaskXml(record.UserSid,pinned));}
             catch(Exception error){try{Remove(record.UserSid);}catch{}File.Delete(PendingPath);throw new InvalidOperationException("重启后自动启动未配置成功，尚未重启："+error.Message,error);}
+        }
+        public string ResolveSourceExecutable(IPlatform platform,string currentExecutable)
+        {
+            if(string.IsNullOrWhiteSpace(currentExecutable))return currentExecutable;
+            if(!string.Equals(Path.GetFullPath(currentExecutable),Path.GetFullPath(PinnedExecutable(root)),StringComparison.OrdinalIgnoreCase))
+                return currentExecutable;
+            var pending=Pending(platform);
+            if(pending!=null)
+                return IsExternalExecutablePath(pending.SourceExecutable,root,PortableUpdate.UpdateRootPath)?Path.GetFullPath(pending.SourceExecutable):currentExecutable;
+            if(File.Exists(VerificationPath)&&new FileInfo(VerificationPath).Length<=262144) {
+                var archive=new JavaScriptSerializer {MaxJsonLength=262144,RecursionLimit=8}.Deserialize<VerificationArchive>(File.ReadAllText(VerificationPath,Encoding.UTF8));
+                var expected=archive==null?null:archive.Expected;
+                if(expected!=null&&expected.Version==1&&expected.MachineId==platform.MachineId&&expected.UserSid==UserSid&&
+                    IsExternalExecutablePath(expected.SourceExecutable,root,PortableUpdate.UpdateRootPath))
+                    return Path.GetFullPath(expected.SourceExecutable);
+            }
+            return currentExecutable;
         }
         public ResumeRecord Pending(IPlatform platform)
         {
