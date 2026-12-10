@@ -80,7 +80,9 @@ namespace RemoteDriverSwitch
                         var wait=ThreadPool.RegisterWaitForSingleObject(activation,(state,timedOut)=>{try{form.BeginInvoke((Action)form.ShowMain);}catch(InvalidOperationException){}},null,Timeout.Infinite,false);
                         try {
                             if(args.Contains("--render-preview")||args.Contains("--ui-smoke")) {
-                                form.RefreshData();form.Show();Application.DoEvents();
+                                form.RefreshData();
+                                if(args.Contains("--preview-filter-uu"))form.SetProductFilter("uu");
+                                form.Show();Application.DoEvents();
                                 if(args.Contains("--ui-smoke")) {
                                     form.Close();Application.DoEvents();if(form.IsDisposed||form.Visible||!form.TrayVisible)throw new Exception("关闭后托盘驻留检查失败。");
                                     form.RestoreWindow();Application.DoEvents();if(!form.Visible)throw new Exception("托盘恢复窗口检查失败。");
@@ -236,7 +238,23 @@ namespace RemoteDriverSwitch
             }
         }
         private void Append(string text)
-        {if(activity.TextLength>32000)activity.Text=activity.Text.Substring(activity.TextLength-16000);activity.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+Environment.NewLine);NotifyActivityLogged();}
+        {
+            string entry=DateTime.Now.ToString("HH:mm:ss")+"  "+text;
+            allLogEntries.Add(entry);
+            if(allLogEntries.Count>500) {
+                allLogEntries.RemoveRange(0,allLogEntries.Count-300);
+                RenderFilteredLogs();
+                return;
+            }
+            if(selectedProductFilter==null) {
+                if(activity.TextLength>32000)RenderFilteredLogs();
+                else {activity.AppendText(entry+Environment.NewLine);UpdateTabCounts();}
+            } else if(MatchesProductLog(entry,selectedProductFilter)) {
+                RenderFilteredLogs();
+            } else {
+                UpdateTabCounts();
+            }
+        }
         private void SetBusy(bool value)
         {busy=value;protect.Enabled=trayProtect.Enabled=!value&&allowProtect;restore.Enabled=trayRestore.Enabled=!value&&allowRestore;refresh.Enabled=logs.Enabled=trayRefresh.Enabled=trayExit.Enabled=!value;UseWaitCursor=value;RenderUpdateControls();}
         public void RefreshData()
@@ -318,7 +336,7 @@ namespace RemoteDriverSwitch
             computer.Text=scan.ComputerName+" · "+scan.OsDescription;
             tips.SetToolTip(computer,computer.Text);
             foreach(var app in scan.Software)RenderSoftwareRow(app);
-            list.BeginUpdate();list.Items.Clear();int found=0;
+            allComponentRows.Clear();int found=0;
             foreach(var target in Catalog.Targets) {
                 var matches=scan.Devices.Where(target.Matches).ToList();var saved=snapshot==null?new List<DeviceRecord>():snapshot.Devices.Where(r=>r.TargetId==target.Id).ToList();
                 if(matches.Count==0&&saved.Count==0)continue;found+=matches.Count;
@@ -329,13 +347,23 @@ namespace RemoteDriverSwitch
                 bool relevant=saved.Count>0||(snapshot!=null&&services.Any(s=>snapshot.Drivers.Any(d=>d.Name==s.Name)));bool bad=drift.Contains(target.Name)||services.Any(s=>drift.Contains(s.Name));
                 string check=snapshot==null||!relevant?"—":bad?"与目标不一致":originalRuntimeRestored?"已恢复":snapshot.AppliedBoot==scan.BootId?"待重启":"符合目标";
                 if(snapshot!=null&&saved.Any(r=>snapshot.PendingDevices.Contains(r.InstanceId,StringComparer.OrdinalIgnoreCase)))check="重启后继续恢复";
-                var row=new ListViewItem(new[]{target.Name,target.Function,state,driver,check}) {Tag=bad};row.ToolTipText=string.Join(Environment.NewLine,matches.Select(d=>d.InstanceId+" | "+d.Inf+" | "+d.Provider+" | "+(d.Started?"设备已启动":"设备未启动")+" | 问题码 "+d.Problem));StyleComponentRow(row,list.Items.Count);list.Items.Add(row);
+                allComponentRows.Add(new ComponentRowData {
+                    ProductId=target.ProductId,
+                    Columns=new[]{target.Name,target.Function,state,driver,check},
+                    Bad=bad,
+                    ToolTip=string.Join(Environment.NewLine,matches.Select(d=>d.InstanceId+" | "+d.Inf+" | "+d.Provider+" | "+(d.Started?"设备已启动":"设备未启动")+" | 问题码 "+d.Problem))
+                });
             }
             foreach(var d in scan.Devices.Where(d=>Catalog.DeviceProduct(d)!=null&&!Catalog.Targets.Any(t=>t.Matches(d)))) {
                 string extraState=d.Disabled?"已禁用":"已启用";
-                var row=new ListViewItem(new[]{d.Name??d.InstanceId,"厂商设备待适配",extraState,"只读展示","未纳入切换"});row.ToolTipText=d.InstanceId+" | "+d.Provider+" | "+d.Inf;StyleComponentRow(row,list.Items.Count);list.Items.Add(row);
+                allComponentRows.Add(new ComponentRowData {
+                    ProductId=Catalog.DeviceProduct(d),
+                    Columns=new[]{d.Name??d.InstanceId,"厂商设备待适配",extraState,"只读展示","未纳入切换"},
+                    Bad=false,
+                    ToolTip=d.InstanceId+" | "+d.Provider+" | "+d.Inf
+                });
             }
-            list.EndUpdate();AdjustLastColumnWidth();bool sameBoot=snapshot!=null&&snapshot.AppliedBoot==scan.BootId;bool unfinished=snapshot!=null&&snapshot.Phase!="Protected"&&snapshot.Phase!="Restored";
+            RenderFilteredComponents();AdjustLastColumnWidth();bool sameBoot=snapshot!=null&&snapshot.AppliedBoot==scan.BootId;bool unfinished=snapshot!=null&&snapshot.Phase!="Protected"&&snapshot.Phase!="Restored";
             allowProtect=engine.CanProtect(snapshot,scan)&&(found>0||scan.Startups.Count>0||scan.Services.Values.Any(s=>Catalog.AppExeMatches(s.Name,Path.GetFileName(SoftwareInventory.ExecutablePath(s.ImagePath)))));allowRestore=snapshot!=null;
             UpdateSwitchActionEmphasis(allowRestore&&(unfinished||(snapshot!=null&&snapshot.Phase=="Protected")));
             string modeTitle,summaryText,badgeText;StatusTone tone;
@@ -356,7 +384,7 @@ namespace RemoteDriverSwitch
             else if(unfinished)SetWorkspaceSummaryBadge("切换未完成",StatusTone.Error);
             else if(sameBoot||snapshot.PendingDevices.Count>0)SetWorkspaceSummaryBadge("待重启生效",StatusTone.Warning);
             else if(drift.Count>0)SetWorkspaceSummaryBadge(drift.Count+" 项不一致",StatusTone.Error);
-            else SetWorkspaceSummaryBadge(list.Items.Count+" 项全部符合目标",StatusTone.Success);
+            else SetWorkspaceSummaryBadge(allComponentRows.Count+" 项全部符合目标",StatusTone.Success);
             tips.SetToolTip(summary,FriendlyDriftTooltip(summary.Text,drift));
             string backupDetail=snapshot==null?"已识别 "+scan.Startups.Count+" 个远控登录启动项，切换前自动备份原配置。":"已备份："+snapshot.Devices.Count+" 个设备、"+snapshot.Drivers.Count+" 个专用驱动、"+snapshot.Apps.Count+" 个远控服务、"+snapshot.Startups.Count+" 个登录启动项。";
             backupInfo.Text=preview&&snapshot==null?"模拟预览":(snapshot==null?"未备份":snapshot.Devices.Count+" 设备 · "+snapshot.Drivers.Count+" 驱动 · "+snapshot.Apps.Count+" 服务");

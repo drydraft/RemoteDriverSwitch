@@ -731,12 +731,25 @@ namespace RemoteDriverSwitch
         private bool installed;
         private bool running;
         private bool hovered;
+        private bool selected;
+
+        public bool Selected
+        {
+            get { return selected; }
+            set
+            {
+                if (selected == value) return;
+                selected = value;
+                Invalidate();
+            }
+        }
 
         public SoftwareCellCard()
         {
             DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            TabStop = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            Cursor = Cursors.Hand;
+            TabStop = true;
         }
 
         public void ApplyTheme(UiTheme currentTheme)
@@ -782,6 +795,17 @@ namespace RemoteDriverSwitch
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+            {
+                OnClick(EventArgs.Empty);
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -793,17 +817,39 @@ namespace RemoteDriverSwitch
             float scale = NativeUi.GetDpiScale(g);
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            if (hovered && !theme.HighContrast)
+            RectangleF cardRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            float radius = theme.HighContrast ? 0f : 8f * scale;
+            if (selected)
             {
-                RectangleF hoverRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-                using (GraphicsPath hp = NativeUi.CreateRoundedRect(hoverRect, 8f * scale))
+                using (GraphicsPath sp = NativeUi.CreateRoundedRect(cardRect, radius))
+                using (SolidBrush sb = new SolidBrush(theme.HighContrast ? SystemColors.Highlight : theme.SurfaceBack))
+                using (Pen borderPen = new Pen(theme.HighContrast ? SystemColors.WindowFrame : Color.FromArgb(222, 226, 234), 1f))
+                {
+                    g.FillPath(sb, sp);
+                    g.DrawPath(borderPen, sp);
+                }
+                if (!theme.HighContrast)
+                {
+                    float barW = 3f * scale;
+                    float barH = 18f * scale;
+                    RectangleF barRect = new RectangleF(2.5f * scale, (Height - barH) / 2f, barW, barH);
+                    using (GraphicsPath bp = NativeUi.CreateRoundedRect(barRect, barW / 2f))
+                    using (SolidBrush bb = new SolidBrush(theme.BrandAccent))
+                    {
+                        g.FillPath(bb, bp);
+                    }
+                }
+            }
+            else if (hovered && !theme.HighContrast)
+            {
+                using (GraphicsPath hp = NativeUi.CreateRoundedRect(cardRect, radius))
                 using (SolidBrush hb = new SolidBrush(theme.SidebarHover))
                 {
                     g.FillPath(hb, hp);
                 }
             }
 
-            int padX = (int)Math.Round(10f * scale);
+            int padX = (int)Math.Round(12f * scale);
             int iconSize = (int)Math.Round(22f * scale);
             int iconY = (Height - iconSize) / 2;
             if (!theme.HighContrast)
@@ -859,11 +905,12 @@ namespace RemoteDriverSwitch
             int textX = padX + (!theme.HighContrast ? iconSize + (int)Math.Round(10f * scale) : 0);
             int rightReserve = statusSize.Width + (running ? (int)Math.Round(16f * scale) : (int)Math.Round(8f * scale));
             int textW = Math.Max(20, statusRight - rightReserve - textX);
-            Color nameColor = installed ? theme.TextPrimary : theme.TextMuted;
+            Color nameColor = (selected && theme.HighContrast) ? SystemColors.HighlightText : (installed || selected ? theme.TextPrimary : theme.TextMuted);
+            Font nameFont = selected ? theme.BoldFont : theme.BaseFont;
 
             if (string.IsNullOrEmpty(subText))
             {
-                TextRenderer.DrawText(g, appName, theme.BaseFont, new Rectangle(textX, 0, textW, Height), nameColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, appName, nameFont, new Rectangle(textX, 0, textW, Height), nameColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
             else
             {
@@ -871,9 +918,18 @@ namespace RemoteDriverSwitch
                 int nameH = (int)Math.Round(18f * scale);
                 int subY = topY + nameH - 1;
                 int subH = Math.Max(12, Height - subY - (int)Math.Round(5f * scale));
-                TextRenderer.DrawText(g, appName, theme.BaseFont, new Rectangle(textX, topY, textW, nameH), nameColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                Color subColor = running ? theme.StatusText(StatusTone.Success) : theme.TextMuted;
+                TextRenderer.DrawText(g, appName, nameFont, new Rectangle(textX, topY, textW, nameH), nameColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                Color subColor = (selected && theme.HighContrast) ? SystemColors.HighlightText : (running ? theme.StatusText(StatusTone.Success) : theme.TextMuted);
                 TextRenderer.DrawText(g, subText, theme.MicroFont, new Rectangle(textX, subY, textW, subH), subColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+
+            if (Focused && ShowFocusCues)
+            {
+                using (GraphicsPath fp = NativeUi.CreateRoundedRect(cardRect, radius))
+                using (Pen focusPen = new Pen(theme.FocusRing, 1.5f))
+                {
+                    g.DrawPath(focusPen, fp);
+                }
             }
         }
     }

@@ -13,7 +13,15 @@ namespace RemoteDriverSwitch
         private const int WS_SYSMENU = 0x00080000;
 
         private static readonly Size DefaultClientDimensions = new Size(920, 560);
-        private static readonly int[] BaseColumnWidths = { 174, 154, 100, 118, 124 };
+        private static readonly int[] BaseColumnWidths = { 168, 152, 114, 114, 122 };
+
+        private sealed class ComponentRowData
+        {
+            public string ProductId;
+            public string[] Columns;
+            public bool Bad;
+            public string ToolTip;
+        }
 
         private UiTheme theme;
         private Panel sidebarPanel;
@@ -21,6 +29,7 @@ namespace RemoteDriverSwitch
         private Label appVersionLabel;
         private Label statusSectionLabel;
         private Label softwareSectionLabel;
+        private Label clearFilterLabel;
         private readonly Dictionary<string, SoftwareCellCard> softwareCards = new Dictionary<string, SoftwareCellCard>();
         private Label backupTitle;
         private ActionButton exitButton;
@@ -32,13 +41,16 @@ namespace RemoteDriverSwitch
         private WindowChromeButton closeButton;
         private Panel workspaceBody;
         private AppleListView appleList;
+        private Label emptyFilterLabel;
         private Panel activityHost;
         private Panel mainFooter;
 
         private StatusTone currentTone = StatusTone.Neutral;
         private string rightBadgeText = string.Empty;
         private StatusTone rightBadgeTone = StatusTone.Neutral;
-        private int logEntryCount;
+        private string selectedProductFilter;
+        private readonly List<ComponentRowData> allComponentRows = new List<ComponentRowData>();
+        private readonly List<string> allLogEntries = new List<string>();
         private bool themeSubscribed;
 
         protected override CreateParams CreateParams
@@ -280,23 +292,41 @@ namespace RemoteDriverSwitch
             {
                 Text = "远控软件",
                 Location = new Point(20, 252),
-                Size = new Size(208, 16),
+                Size = new Size(140, 16),
                 TextAlign = ContentAlignment.MiddleLeft
             };
             sidebarPanel.Controls.Add(softwareSectionLabel);
+
+            clearFilterLabel = new Label
+            {
+                Text = "全部",
+                Location = new Point(178, 252),
+                Size = new Size(50, 16),
+                TextAlign = ContentAlignment.MiddleRight,
+                Cursor = Cursors.Hand,
+                Visible = false,
+                AccessibleName = "清除软件筛选"
+            };
+            clearFilterLabel.Click += (s, e) => SetProductFilter(null);
+            clearFilterLabel.MouseEnter += (s, e) => { if (theme != null && !theme.HighContrast) clearFilterLabel.ForeColor = theme.TextPrimary; };
+            clearFilterLabel.MouseLeave += (s, e) => { if (theme != null && !theme.HighContrast) clearFilterLabel.ForeColor = theme.TextSecondary; };
+            tips.SetToolTip(clearFilterLabel, "显示全部远控软件的组件与记录（Esc）");
+            sidebarPanel.Controls.Add(clearFilterLabel);
 
             string[] ids = { "uu", "td", "oray" };
             string[] names = { "UU远程", "ToDesk", "向日葵" };
             for (int i = 0; i < ids.Length; i++)
             {
+                string productId = ids[i];
                 SoftwareCellCard card = new SoftwareCellCard
                 {
                     Location = new Point(10, 276 + i * 48),
                     Size = new Size(228, 44),
-                    AccessibleName = names[i] + "状态"
+                    AccessibleName = names[i] + "状态（点击筛选右侧记录）"
                 };
-                card.SetInitialName(ids[i], names[i]);
-                softwareCards[ids[i]] = card;
+                card.SetInitialName(productId, names[i]);
+                card.Click += (s, e) => ToggleProductFilter(productId);
+                softwareCards[productId] = card;
                 sidebarPanel.Controls.Add(card);
             }
 
@@ -454,6 +484,15 @@ namespace RemoteDriverSwitch
             list = appleList;
             workspaceBody.Controls.Add(appleList);
 
+            emptyFilterLabel = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Visible = false,
+                AccessibleName = "筛选空状态提示"
+            };
+            workspaceBody.Controls.Add(emptyFilterLabel);
+
             activityHost = new Panel
             {
                 Dock = DockStyle.Fill,
@@ -545,15 +584,136 @@ namespace RemoteDriverSwitch
         private void ApplyWorkspaceTab()
         {
             bool showLog = segmentSwitch != null && segmentSwitch.SelectedIndex == 1;
-            appleList.Visible = !showLog;
+            bool showEmpty = !showLog && selectedProductFilter != null && list != null && list.Items.Count == 0;
+            appleList.Visible = !showLog && !showEmpty;
+            if (emptyFilterLabel != null) emptyFilterLabel.Visible = showEmpty;
             activityHost.Visible = showLog;
-            if (!showLog) AdjustLastColumnWidth();
+            if (!showLog && !showEmpty) AdjustLastColumnWidth();
         }
 
-        private void NotifyActivityLogged()
+        public void ToggleProductFilter(string productId)
         {
-            logEntryCount++;
-            if (segmentSwitch != null) segmentSwitch.SetLabel(1, "运行记录 (" + logEntryCount + ")");
+            if (string.IsNullOrEmpty(productId))
+            {
+                SetProductFilter(null);
+                return;
+            }
+            SetProductFilter(string.Equals(selectedProductFilter, productId, StringComparison.OrdinalIgnoreCase) ? null : productId);
+        }
+
+        public void SetProductFilter(string productId)
+        {
+            string normalized = string.IsNullOrEmpty(productId) ? null : productId;
+            if (string.Equals(selectedProductFilter, normalized, StringComparison.OrdinalIgnoreCase)) return;
+            selectedProductFilter = normalized;
+            foreach (KeyValuePair<string, SoftwareCellCard> pair in softwareCards)
+            {
+                pair.Value.Selected = normalized != null && string.Equals(pair.Key, normalized, StringComparison.OrdinalIgnoreCase);
+            }
+            if (clearFilterLabel != null) clearFilterLabel.Visible = normalized != null;
+            RenderFilteredComponents();
+            RenderFilteredLogs();
+        }
+
+        private void RenderFilteredComponents()
+        {
+            if (list == null) return;
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (ComponentRowData data in allComponentRows)
+            {
+                if (selectedProductFilter != null && !string.Equals(data.ProductId, selectedProductFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                ListViewItem row = new ListViewItem(data.Columns) { Tag = data.Bad, ToolTipText = data.ToolTip };
+                StyleComponentRow(row, list.Items.Count);
+                list.Items.Add(row);
+            }
+            list.EndUpdate();
+            if (emptyFilterLabel != null && selectedProductFilter != null)
+            {
+                emptyFilterLabel.Text = "未检测到 " + ProductDisplayName(selectedProductFilter) + " 的可切换组件";
+            }
+            ApplyWorkspaceTab();
+            UpdateTabCounts();
+        }
+
+        private static bool MatchesProductLog(string entry, string productId)
+        {
+            if (string.IsNullOrEmpty(productId)) return true;
+            if (string.IsNullOrEmpty(entry)) return false;
+            if (string.Equals(productId, "uu", StringComparison.OrdinalIgnoreCase))
+            {
+                return ContainsToken(entry, "UU远程") || ContainsToken(entry, "GameViewer") || ContainsToken(entry, "uuyc") || ContainsToken(entry, "uu-") || ContainsToken(entry, "UU ");
+            }
+            if (string.Equals(productId, "td", StringComparison.OrdinalIgnoreCase))
+            {
+                return ContainsToken(entry, "ToDesk") || ContainsToken(entry, "TdAudio") || ContainsToken(entry, "TdGamepad") || ContainsToken(entry, "tdIdd") || ContainsToken(entry, "td-");
+            }
+            if (string.Equals(productId, "oray", StringComparison.OrdinalIgnoreCase))
+            {
+                return ContainsToken(entry, "向日葵") || ContainsToken(entry, "Oray") || ContainsToken(entry, "AweSun") || ContainsToken(entry, "Sunlogin") || ContainsToken(entry, "oray-");
+            }
+            return true;
+        }
+
+        private static bool ContainsToken(string source, string token)
+        {
+            return source.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private void RenderFilteredLogs()
+        {
+            if (activity == null) return;
+            List<string> visible = new List<string>();
+            foreach (string entry in allLogEntries)
+            {
+                if (selectedProductFilter == null || MatchesProductLog(entry, selectedProductFilter))
+                {
+                    visible.Add(entry);
+                }
+            }
+            if (selectedProductFilter != null && visible.Count == 0)
+            {
+                activity.Text = "暂无 " + ProductDisplayName(selectedProductFilter) + " 相关运行记录。";
+            }
+            else
+            {
+                activity.Text = visible.Count == 0 ? string.Empty : (string.Join(Environment.NewLine, visible.ToArray()) + Environment.NewLine);
+                activity.SelectionStart = activity.TextLength;
+                activity.ScrollToCaret();
+            }
+            UpdateTabCounts();
+        }
+
+        private void UpdateTabCounts()
+        {
+            if (segmentSwitch == null) return;
+            int totalComponents = allComponentRows.Count;
+            int shownComponents = list != null ? list.Items.Count : totalComponents;
+            string compLabel = selectedProductFilter == null
+                ? "组件与驱动 (" + totalComponents + ")"
+                : "组件与驱动 (" + shownComponents + "/" + totalComponents + ")";
+            segmentSwitch.SetLabel(0, compLabel);
+
+            int totalLogs = allLogEntries.Count;
+            int shownLogs = 0;
+            if (selectedProductFilter == null)
+            {
+                shownLogs = totalLogs;
+            }
+            else
+            {
+                foreach (string entry in allLogEntries)
+                {
+                    if (MatchesProductLog(entry, selectedProductFilter)) shownLogs++;
+                }
+            }
+            string logLabel = selectedProductFilter == null
+                ? "运行记录 (" + totalLogs + ")"
+                : "运行记录 (" + shownLogs + "/" + totalLogs + ")";
+            segmentSwitch.SetLabel(1, logLabel);
         }
 
         private void ApplyDpiColumnWidths()
@@ -575,7 +735,7 @@ namespace RemoteDriverSwitch
             for (int i = 0; i < last; i++) used += list.Columns[i].Width;
             int available = list.ClientSize.Width - used;
             if (available >= 80) list.Columns[last].Width = available;
-            if (segmentSwitch != null) segmentSwitch.SetLabel(0, "组件与驱动 (" + list.Items.Count + ")");
+            UpdateTabCounts();
         }
 
         private void ApplyThemeToControls()
@@ -607,6 +767,9 @@ namespace RemoteDriverSwitch
             softwareSectionLabel.BackColor = theme.SidebarBack;
             softwareSectionLabel.Font = theme.MicroFont;
             softwareSectionLabel.ForeColor = theme.TextMuted;
+            clearFilterLabel.BackColor = theme.SidebarBack;
+            clearFilterLabel.Font = theme.MicroFont;
+            clearFilterLabel.ForeColor = theme.TextSecondary;
             foreach (SoftwareCellCard card in softwareCards.Values) card.ApplyTheme(theme);
 
             backupTitle.BackColor = theme.SidebarBack;
@@ -628,6 +791,12 @@ namespace RemoteDriverSwitch
             workspaceBody.BackColor = theme.SurfaceBack;
             appleList.ApplyTheme(theme);
             for (int i = 0; i < list.Items.Count; i++) StyleComponentRow(list.Items[i], i);
+            if (emptyFilterLabel != null)
+            {
+                emptyFilterLabel.BackColor = theme.SurfaceBack;
+                emptyFilterLabel.Font = theme.BaseFont;
+                emptyFilterLabel.ForeColor = theme.TextMuted;
+            }
 
             activityHost.BackColor = theme.SurfaceBack;
             activity.Font = theme.SmallFont;
@@ -699,6 +868,7 @@ namespace RemoteDriverSwitch
                 : "未检测到";
             string tooltip = app.Name + (app.Version.Length > 0 ? " v" + app.Version : "")
                 + Environment.NewLine + statusSummary
+                + Environment.NewLine + "点击筛选右侧组件与运行记录（再次点击恢复全部）"
                 + (app.InstallPath.Length > 0 ? Environment.NewLine + "路径：" + app.InstallPath : "")
                 + (app.Evidence != null && app.Evidence.Count > 0 ? Environment.NewLine + string.Join(Environment.NewLine, app.Evidence) : "");
             tips.SetToolTip(card, tooltip);
@@ -784,6 +954,11 @@ namespace RemoteDriverSwitch
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == Keys.Escape && selectedProductFilter != null)
+            {
+                SetProductFilter(null);
+                return true;
+            }
             if (keyData == Keys.F5 && !busy)
             {
                 var unused = RefreshAsync();
