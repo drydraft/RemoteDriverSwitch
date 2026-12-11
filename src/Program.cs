@@ -339,7 +339,7 @@ namespace RemoteDriverSwitch
         }
         private void ApplyScan(ScanResult scan,Snapshot snapshot,List<string> drift)
         {
-            bool originalRuntimeRestored=snapshot!=null&&snapshot.Phase=="Restored"&&snapshot.PendingDevices.Count==0&&snapshot.AppliedBoot==scan.BootId&&engine.CanProtect(snapshot,scan);
+            bool originalRuntimeRestored=engine.IsOriginalRuntimeRestored(snapshot,scan);
             computer.Text=scan.ComputerName+" · "+scan.OsDescription;
             tips.SetToolTip(computer,computer.Text);
             foreach(var app in scan.Software)RenderSoftwareRow(app);
@@ -371,7 +371,7 @@ namespace RemoteDriverSwitch
                 });
             }
             RenderFilteredComponents();AdjustLastColumnWidth();bool sameBoot=snapshot!=null&&snapshot.AppliedBoot==scan.BootId;bool unfinished=snapshot!=null&&snapshot.Phase!="Protected"&&snapshot.Phase!="Restored";
-            allowProtect=engine.CanProtect(snapshot,scan)&&(found>0||scan.Startups.Count>0||scan.Services.Values.Any(s=>Catalog.AppExeMatches(s.Name,Path.GetFileName(SoftwareInventory.ExecutablePath(s.ImagePath)))));allowRestore=snapshot!=null;
+            allowProtect=engine.CanProtect(snapshot,scan)&&(found>0||scan.Startups.Count>0||(snapshot!=null&&(snapshot.Devices.Count>0||snapshot.Apps.Count>0||snapshot.Startups.Count>0))||scan.Services.Values.Any(s=>Catalog.AppExeMatches(s.Name,Path.GetFileName(SoftwareInventory.ExecutablePath(s.ImagePath)))));allowRestore=snapshot!=null;
             UpdateSwitchActionEmphasis(allowRestore&&(unfinished||(snapshot!=null&&snapshot.Phase=="Protected")));
             string modeTitle,summaryText,badgeText;StatusTone tone;
             if(snapshot==null){modeTitle="待切换";summaryText="已识别 "+found+" 项可切换组件";tone=StatusTone.Info;badgeText="待切换";}
@@ -389,7 +389,7 @@ namespace RemoteDriverSwitch
             SetStatusBanner(modeTitle,summaryText,tone,badgeText);
             if(snapshot==null)SetWorkspaceSummaryBadge("",StatusTone.Neutral);
             else if(unfinished)SetWorkspaceSummaryBadge("切换未完成",StatusTone.Error);
-            else if(sameBoot||snapshot.PendingDevices.Count>0)SetWorkspaceSummaryBadge("待重启生效",StatusTone.Warning);
+            else if((sameBoot&&!originalRuntimeRestored)||snapshot.PendingDevices.Count>0)SetWorkspaceSummaryBadge("待重启生效",StatusTone.Warning);
             else if(drift.Count>0)SetWorkspaceSummaryBadge(drift.Count+" 项不一致",StatusTone.Error);
             else SetWorkspaceSummaryBadge(allComponentRows.Count+" 项全部符合目标",StatusTone.Success);
             tips.SetToolTip(summary,FriendlyDriftTooltip(summary.Text,drift));

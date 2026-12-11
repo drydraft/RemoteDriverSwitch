@@ -217,15 +217,12 @@ namespace RemoteDriverSwitch
         {
             return ConfigurationDrift(s,ScanResult.Capture(platform));
         }
-        public bool CanProtect(Snapshot s,ScanResult scan)
+        public bool IsOriginalRuntimeRestored(Snapshot s,ScanResult scan)
         {
-            if(scan==null||string.IsNullOrEmpty(scan.BootId))return false;
-            if(s==null)return true;
+            if(scan==null||string.IsNullOrEmpty(scan.BootId)||s==null)return false;
             Validate(s);
-            if(s.PendingDevices.Count>0)return false;
-            if(s.Phase!="Protected"&&s.Phase!="Restored")return false;
-            if(s.Phase!="Restored"||s.AppliedBoot!=scan.BootId)return true;
-            if(scan.Warnings.Count>0||string.IsNullOrEmpty(scan.BootId)||ConfigurationDrift(s,scan).Count>0)return false;
+            if(s.Phase!="Restored"||s.PendingDevices.Count>0||s.AppliedBoot!=scan.BootId)return false;
+            if(scan.Warnings.Count>0||ConfigurationDrift(s,scan).Count>0)return false;
             foreach(var original in s.Drivers.Concat(s.Apps)) {
                 ServiceState current;if(!scan.Services.TryGetValue(original.Name,out current)||current.Running!=original.Running)return false;
             }
@@ -236,6 +233,13 @@ namespace RemoteDriverSwitch
                 if(current.RebootRequired||current.Disabled!=record.OriginallyDisabled||current.Started!=record.OriginallyStarted)return false;
             }
             return true;
+        }
+        public bool CanProtect(Snapshot s,ScanResult scan)
+        {
+            if(scan==null||string.IsNullOrEmpty(scan.BootId))return false;
+            if(s==null)return true;
+            Validate(s);
+            return s.Phase=="Protected"||s.Phase=="Restored";
         }
         public List<string> ConfigurationDrift(Snapshot s,ScanResult scan)
         {
@@ -492,11 +496,12 @@ namespace RemoteDriverSwitch
             var previous=Current();
             if(previous!=null&&(previous.Phase=="RecoveryRequired"||previous.Phase=="Restoring"||previous.Phase=="Preparing"))
                 throw new InvalidOperationException("上次切换尚未完成，请先使用“恢复远控”。");
-            if(previous!=null&&previous.PendingDevices.Count>0)throw new InvalidOperationException("上次恢复还有待完成的设备，请先完成恢复和重启核验。");
-            if(previous!=null&&previous.Phase=="Restored"&&previous.AppliedBoot==platform.BootId&&!CanProtect(previous,ScanResult.Capture(platform)))
-                throw new InvalidOperationException("恢复后的运行状态尚未回到原始配置，请先完成重启，再进入下一次游戏模式。");
+            bool sameBootRestored=previous!=null&&previous.Phase=="Restored"&&previous.AppliedBoot==platform.BootId;
+            var currentScan=sameBootRestored&&previous.PendingDevices.Count==0?ScanResult.Capture(platform):null;
+            bool reuseBaseline=previous!=null&&(previous.Phase=="Protected"||(previous.Phase=="Restored"&&(previous.PendingDevices.Count>0||(sameBootRestored&&!IsOriginalRuntimeRestored(previous,currentScan)))));
             var startups=platform.StartupEntries();
-            var s=previous!=null&&previous.Phase=="Protected"?previous:Capture(startups);
+            var s=reuseBaseline?previous:Capture(startups);
+            if(reuseBaseline&&previous.Phase=="Restored")Note("检测到本次重启前尚未完成远控恢复，沿用原有备份直接切回游戏模式。");
             if(s==previous)foreach(var startup in startups) {
                 var original=s.Startups.FirstOrDefault(entry=>StringComparer.OrdinalIgnoreCase.Equals(entry.Identity,startup.Identity));
                 if(original==null)s.Startups.Add(startup);
@@ -536,7 +541,7 @@ namespace RemoteDriverSwitch
                     if(device==null){Note("父级停用后设备已退出枚举："+record.InstanceId);continue;}
                     if(!device.Disabled){Note("禁用设备："+Catalog.Find(record.TargetId).Name);platform.SetDevice(device,false);}
                 }
-                s.Phase="Protected";s.AppliedBoot=platform.BootId;store.Save(s);
+                s.PendingDevices.Clear();s.Phase="Protected";s.AppliedBoot=platform.BootId;store.Save(s);
                 Note("游戏配置已保存，等待重启生效。");return s;
             } catch(PendingOperationException error) {
                 s.Phase="RecoveryRequired";store.Save(s);Note(error.Message);throw;
@@ -604,7 +609,9 @@ namespace RemoteDriverSwitch
                     }
                     bool enabled=!record.OriginallyDisabled;
                     bool reactivate=enabled&&record.OriginallyStarted&&!device.Started&&device.Problem==32;
+                    bool alreadyPendingReboot=enabled&&record.OriginallyStarted&&!device.Started&&(device.RebootRequired||device.Problem==14);
                     if(device.Disabled!=record.OriginallyDisabled||reactivate){Note((enabled?"启用设备：":"恢复原禁用状态：")+Catalog.Find(record.TargetId).Name);platform.SetDevice(device,enabled);if(device.RebootRequired)Pending(s,record);}
+                    else if(alreadyPendingReboot)Pending(s,record);
                 }catch(Exception e){failures.Add(e.Message);}
             }
             // Keep app services paused while restoring a failed device transition.
